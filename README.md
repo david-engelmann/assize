@@ -1,41 +1,58 @@
+<div align="center">
+
+![assize — Costly State Verification & Audit Scheduler](./assets/banner.jpg)
+
 # assize
 
-Deterministic costly state verification ladder and randomized spot-audit scheduler in pure Rust (`assize`) with zero-overhead Python bindings (`PyO3` + `maturin`).
+**Costly state verification ladders and adversarial spot-audit scheduling for autonomous agent systems.**
 
-## Mathematical Model
+[![Crates.io](https://img.shields.io/crates/v/assize.svg?style=flat-square&logo=rust)](https://crates.io/crates/assize)
+[![PyPI](https://img.shields.io/pypi/v/assize.svg?style=flat-square&logo=python&logoColor=white)](https://pypi.org/project/assize/)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B%20(abi3)-3776AB?style=flat-square&logo=python&logoColor=white)](https://pypi.org/project/assize/)
+[![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-10B981?style=flat-square&logo=rust)](./crates/assize/src/lib.rs)
+[![License: MIT](https://img.shields.io/badge/license-MIT-F59E0B?style=flat-square)](./LICENSE)
 
-Consider a binary latent validity state $Y \in \{0, 1\}$ ($1$ = valid, $0$ = failure) with prior belief $P(Y=1) = p \in [0, 1]$, upside payoff $H > 0$, failure loss $L > 0$, and outside abstain payoff $O \in \mathbb{R}$.
+[**Quickstart**](#quickstart) · [**Money Shot & Benchmarks**](#benchmark-10000-decisions-with-11-adversarial-tail) · [**Mathematical Spec**](#mathematical-specification) · [**API Reference**](#api-reference) · [**Agent Economics Suite**](#the-agent-economics-suite)
 
-Given an ordered ladder of noisy verification tiers $k \in \{1, \dots, K\}$ with inspection cost $c_k > 0$, false-negative rate $\beta_k = P(\text{pass} \mid Y=0) \in [0, 1)$, and false-positive rate $\alpha_k = P(\text{fail} \mid Y=1) \in [0, 1)$:
+</div>
 
-1. **Direct Trust:** $E[U_{\text{trust}}](p) = pH - (1 - p)L$
-2. **Direct Abstain:** $E[U_{\text{abstain}}](p) = O$
-3. **Verify at Tier $k$:**
-   - $P(\text{pass}) = p(1 - \alpha_k) + (1 - p)\beta_k$, $\quad P(\text{fail}) = 1 - P(\text{pass})$
-   - $p_{\text{pass}} = \frac{p(1 - \alpha_k)}{P(\text{pass})}$, $\quad p_{\text{fail}} = \frac{p\alpha_k}{P(\text{fail})}$
-   - Post-signal optimal expected utility:
-     $$E[U_k](p) = -c_k + P(\text{pass})\max\!\big(p_{\text{pass}}H - (1 - p_{\text{pass}})L,\; O\big) + P(\text{fail})\max\!\big(p_{\text{fail}}H - (1 - p_{\text{fail}})L,\; O\big)$$
-4. **Randomized Spot Audits (`Trust` regime):** When direct `Trust` maximizes deterministic expected utility and `asr_prior` $\rho \in [0, 1)$ is active, select the lowest-cost tier $k^*$ with $\beta_{k^*} < 1$ and audit with probability
-   $$q^*(p, \rho) = \operatorname{clamp}\!\left(\frac{\rho (1 - p) L}{c_{k^*} + \rho (1 - p) L},\; q_{\min},\; q_{\max}\right)$$
-   using deterministic `SplitMix64` sampling keyed on `rng_seed`.
+---
 
-## Usage
+## Why `assize` Exists
 
-### Rust
+Every production agent pipeline faces Townsend's (1979) **Costly State Verification** dilemma: trusting unverified agent outputs exposes you to catastrophic tail failures, while routing every action through human or frontier-judge review destroys unit economics. Static confidence cutoffs (e.g., `trust if score >= 0.85`) fail even harder under **adversarial or distribution-shifted inputs** that fool the primary scorer into high confidence (`p = 0.94`) precisely when the action is invalid (`Y = 0`).
 
-```rust
-use assize::{LadderPolicy, VerificationTier};
+`assize` solves the exact Bayes-optimal verification envelope across an ordered ladder of noisy inspection tiers (deterministic linters, mid-cost LLM judges, human review) in **microseconds**, and pairs the unverified `Trust` regime with **minimax randomized spot-audits** (`SplitMix64`-seeded) so high-confidence blind spots never go unpoliced.
 
-let tiers = vec![
-    VerificationTier::new("det_check", 0.80, 0.22, 0.02)?,
-    VerificationTier::new("llm_judge", 4.00, 0.07, 0.015)?,
-    VerificationTier::new("human_review", 12.50, 0.005, 0.005)?,
-];
-let policy = LadderPolicy::new(tiers, 65.0, 320.0, 0.0, 0.11, 0.02, 0.35)?;
+![assize benchmark and 5-regime envelope money shot](./assets/money-shot.svg)
 
-let decision = policy.decide(0.78, 42)?;
-let frontier = policy.thresholds();
+---
+
+## Live Terminal Session
+
+![assize live terminal session](./assets/demo.svg)
+
+---
+
+## Installation
+
+### Python (`PyPI` — prebuilt `abi3` wheels)
+
+```bash
+pip install assize
+# or with uv:
+uv add assize
 ```
+
+### Rust (`crates.io` — zero Python dependencies)
+
+```bash
+cargo add assize
+```
+
+---
+
+## Quickstart
 
 ### Python
 
@@ -47,15 +64,96 @@ tiers = [
     VerificationTier("llm_judge", cost=4.00, fn_rate=0.07, fp_rate=0.015),
     VerificationTier("human_review", cost=12.50, fn_rate=0.005, fp_rate=0.005),
 ]
-policy = LadderPolicy(tiers, upside=65.0, loss=320.0, asr_prior=0.11)
+policy = LadderPolicy(
+    tiers=tiers,
+    upside=65.0,
+    loss=320.0,
+    abstain_value=0.0,
+    asr_prior=0.11,       # prior probability of deceptive high-score exploit
+    min_audit_rate=0.02,
+    max_audit_rate=0.35,
+)
 
-decision = policy.decide(posterior=0.78, rng_seed=42)
+# 1. Exact analytical piecewise-linear regime intervals over p in [0, 1]
 frontier = policy.thresholds()
+for seg in frontier.intervals:
+    print(f"[{seg.p_low:.3f}, {seg.p_high:.3f}] -> {seg.regime} ({seg.tier_id})")
+
+# 2. Deterministic per-action routing + randomized spot-audits
+decision = policy.decide(posterior=0.78, rng_seed=42)
+print(decision.regime, decision.tier_id, decision.expected_value)
 ```
 
-## Benchmark (`benchmarks/bench_cost_frontier.py`)
+### Rust
 
-Measured over 10,000 simulated agent decisions with a 3-tier verification ladder and an 11% high-confidence adversarial failure tail:
+```rust
+use assize::{LadderPolicy, VerificationTier};
+
+fn main() -> Result<(), assize::AssizeError> {
+    let tiers = vec![
+        VerificationTier::new("det_check", 0.80, 0.22, 0.02)?,
+        VerificationTier::new("llm_judge", 4.00, 0.07, 0.015)?,
+        VerificationTier::new("human_review", 12.50, 0.005, 0.005)?,
+    ];
+    let policy = LadderPolicy::new(tiers, 65.0, 320.0, 0.0, 0.11, 0.02, 0.35)?;
+
+    let decision = policy.decide(0.78, 42)?;
+    let frontier = policy.thresholds();
+    assert_eq!(frontier.intervals.len(), 5);
+    assert_eq!(decision.tier_id.as_deref(), Some("llm_judge"));
+    Ok(())
+}
+```
+
+---
+
+## Architecture & Decision Flow
+
+```mermaid
+flowchart LR
+    P["Prior Validity p ∈ [0, 1]<br/>+ Deterministic Seed"] --> ENV["Convex Hull Upper Envelope<br/>max(Abstain, Verify_k, Trust)"]
+    ENV -->|"U_abstain wins"| AB["Abstain<br/>Payoff = O"]
+    ENV -->|"U_k wins"| VK["Verify(Tier k*)<br/>Pay cost c_k, Bayes update"]
+    ENV -->|"U_trust wins"| SA{"Spot-Audit Draw<br/>u(seed) < q*(p, ρ)?"}
+    SA -->|"Yes"| SP["SpotAudit(Cheapest Tier)<br/>Catch deceptive tail"]
+    SA -->|"No"| TR["Trust Directly<br/>Zero verification spend"]
+```
+
+---
+
+## Mathematical Specification
+
+Consider binary latent state $Y \in \{0, 1\}$ ($1$ = valid, $0$ = failure) with prior $P(Y=1) = p \in [0, 1]$, upside $H > 0$, failure loss $L > 0$, and outside option $O \in \mathbb{R}$. Each inspection tier $k$ has cost $c_k > 0$, false-negative rate $\beta_k = P(\text{pass} \mid Y=0) \in [0, 1)$, and false-positive rate $\alpha_k = P(\text{fail} \mid Y=1) \in [0, 1)$:
+
+1. **Direct Actions:**
+   $$E[U_{\text{trust}}](p) = pH - (1 - p)L, \qquad E[U_{\text{abstain}}](p) = O$$
+2. **Tier-$k$ Bayes-Optimal Inspection:**
+   $$P(\text{pass}) = p(1 - \alpha_k) + (1 - p)\beta_k, \qquad P(\text{fail}) = 1 - P(\text{pass})$$
+   $$p_{\text{pass}} = \frac{p(1 - \alpha_k)}{P(\text{pass})}, \qquad p_{\text{fail}} = \frac{p\alpha_k}{P(\text{fail})}$$
+   $$E[U_k](p) = -c_k + P(\text{pass})\max\!\big(p_{\text{pass}}H - (1 - p_{\text{pass}})L,\; O\big) + P(\text{fail})\max\!\big(p_{\text{fail}}H - (1 - p_{\text{fail}})L,\; O\big)$$
+   Because dominated post-signal branches drop out, $\max(U_{\text{abstain}}, U_{\text{trust}}, \max_k E[U_k])$ is the exact upper envelope of affine lines on $[0, 1]$, which `policy.thresholds()` solves analytically via monotone Convex Hull Trick in $O(K \log K)$ without grid discretization.
+3. **Randomized Spot Audits (`Trust` Regime):**
+   Given adversarial prior $\rho \in [0, 1)$, select the lowest-cost tier $k^*$ with $\beta_{k^*} < 1$ and audit with probability
+   $$q^*(p, \rho) = \operatorname{clamp}\!\left(\frac{\rho (1 - p) L}{c_{k^*} + \rho (1 - p) L},\; q_{\min},\; q_{\max}\right)$$
+   sampled deterministically via 53-bit `SplitMix64` from `rng_seed`.
+
+---
+
+## API Reference
+
+| Type / Method | Signature | Description |
+| :--- | :--- | :--- |
+| `VerificationTier` | `(id, cost, fn_rate=0.0, fp_rate=0.0)` | Validated noisy verification tier ($c_k > 0$, $\alpha_k, \beta_k \in [0, 1)$). |
+| `LadderPolicy` | `(tiers, upside, loss, abstain_value=0.0, asr_prior=0.0, min_audit_rate=0.0, max_audit_rate=0.25)` | Multi-tier costly verification & spot-audit policy. |
+| `policy.decide` | `(posterior, rng_seed) -> Decision` | Returns `regime`, `tier_id`, `is_spot_audit`, `audit_probability`, `expected_value`, `expected_residual_loss`. |
+| `policy.thresholds` | `() -> PolicyFrontier` | Exact analytical piecewise-linear `intervals`, `breakpoints`, and `chow_threshold`. |
+| `policy.evaluate_frontier` | `(posteriors, outcomes, seeds, static_cutoff=0.85) -> FrontierReport` | Counterfactual simulation vs. static cutoff and verify-all baselines. |
+
+---
+
+## Benchmark: 10,000 Decisions with 11% Adversarial Tail
+
+Reproduce locally with `./.venv/bin/python benchmarks/bench_cost_frontier.py`:
 
 ```text
 assize Cost-Frontier Benchmark (N = 10,000, 11% adversarial failure tail)
@@ -71,6 +169,22 @@ verify-all (human)        125000.00        7360.00      132360.00      277465.00
 assize audit rate: 91.15%
 ```
 
+---
+
+## The Agent Economics Suite
+
+`assize` is part of a five-library pure-Rust + Python microeconomic stack for reliable multi-agent systems:
+
+| Library | Mechanism | Production Problem Solved |
+| :--- | :--- | :--- |
+| **`assize`** *(this repo)* | Costly State Verification & Spot Audits | Routes actions across inspection tiers and catches deceptive high-score tails (`-75.0%` cost vs. static cutoffs). |
+| [**`ville`**](https://github.com/david-engelmann/ville) | Anytime-Valid Betting E-Processes | Continuous sequential evals & drift detection without peeking inflation (`-63.6%` samples, valid $\alpha \le 5\%$). |
+| [**`brierbook`**](https://github.com/david-engelmann/brierbook) | Correlation-Discounted LMSR & Truth Serum | Discounts correlated LLM judge clones and rewards calibrated minority experts (`82.2%` vs. `63.0%` majority vote). |
+| [**`kantor`**](https://github.com/david-engelmann/kantor) | Shadow-Price Context & Graph Compiler | Compiles dependency-closed 3-hop prompts with KV-cache & untrusted surcharges (`99.2%` utility at `18.7%` eff. cost). |
+| [**`deror`**](https://github.com/david-engelmann/deror) | Karma Clearinghouse & Deadlock Netting | Non-monetary Gale-Shapley allocation, Tarjan/Johnson cycle netting & Jubilee (`1.0 ep` urgent p99, `0` lockouts). |
+
+---
+
 ## License
 
-MIT License — Copyright (c) 2026 David Engelmann.
+MIT License — Copyright (c) 2026 David Engelmann. See [LICENSE](./LICENSE).

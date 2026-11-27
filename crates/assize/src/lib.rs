@@ -2,8 +2,28 @@
 //! Costly state verification ladder and randomized spot-audit scheduler.
 //!
 //! `assize` solves the single-item Bayes-optimal verification problem over an ordered
-//! ladder of noisy inspection tiers (`VerificationTier`) together with adversarial
+//! ladder of noisy inspection tiers ([`VerificationTier`]) together with adversarial
 //! randomized spot-audits (`SpotAudit`) in the trust regime.
+//!
+//! # Quickstart
+//!
+//! ```rust
+//! use assize::{LadderPolicy, Regime, VerificationTier};
+//!
+//! let tiers = vec![
+//!     VerificationTier::new("det_check", 0.80, 0.22, 0.02).unwrap(),
+//!     VerificationTier::new("llm_judge", 4.00, 0.07, 0.015).unwrap(),
+//!     VerificationTier::new("human_review", 12.50, 0.005, 0.005).unwrap(),
+//! ];
+//! let policy = LadderPolicy::new(tiers, 65.0, 320.0, 0.0, 0.11, 0.02, 0.35).unwrap();
+//!
+//! let decision = policy.decide(0.78, 42).unwrap();
+//! assert_eq!(decision.regime, Regime::Verify);
+//! assert_eq!(decision.tier_id.as_deref(), Some("llm_judge"));
+//!
+//! let frontier = policy.thresholds();
+//! assert_eq!(frontier.intervals.len(), 5);
+//! ```
 
 use std::collections::HashSet;
 

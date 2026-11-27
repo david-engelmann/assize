@@ -10,12 +10,29 @@ readme = "../../README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
 authors = [{ name = "David Engelmann" }]
+keywords = ["verification", "auditing", "agent-economics", "bayesian", "guardrails"]
 classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Programming Language :: Rust",
     "Topic :: Scientific/Engineering :: Mathematics",
+    "Typing :: Typed",
 ]
+
+[project.urls]
+Homepage = "https://github.com/david-engelmann/assize"
+Repository = "https://github.com/david-engelmann/assize"
+Documentation = "https://github.com/david-engelmann/assize#readme"
+Changelog = "https://github.com/david-engelmann/assize/blob/main/CHANGELOG.md"
+Issues = "https://github.com/david-engelmann/assize/issues"
 
 [tool.maturin]
 python-source = "python"
