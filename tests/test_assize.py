@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import pickle
 import pytest
 
 import assize
@@ -12,7 +13,6 @@ def test_chow_threshold_and_perfect_verifier_boundaries() -> None:
     loss = 60.0
     tau = loss / (upside + loss)  # 0.60
 
-    # With a prohibitively expensive verifier, direct Chow cutoff at tau = L/(H+L) applies.
     expensive = VerificationTier("expensive", cost=30.0, fn_rate=0.0, fp_rate=0.0)
     direct_policy = LadderPolicy([expensive], upside=upside, loss=loss, abstain_value=0.0)
     frontier_direct = direct_policy.thresholds()
@@ -23,9 +23,6 @@ def test_chow_threshold_and_perfect_verifier_boundaries() -> None:
     assert direct_policy.decide(tau - 1e-5, 0).regime == "abstain"
     assert direct_policy.decide(tau + 1e-5, 0).regime == "trust"
 
-    # With noiseless verifier of cost c_V = 12 (< H*L/(H+L) = 24):
-    # Verify beats Trust iff (1 - p) * L > c_V  <=>  p < 1 - 12/60 = 0.80
-    # Verify beats Abstain iff p * H > c_V      <=>  p > 12/40 = 0.30
     c_v = 12.0
     exact = VerificationTier("exact", cost=c_v, fn_rate=0.0, fp_rate=0.0)
     policy = LadderPolicy([exact], upside=upside, loss=loss, abstain_value=0.0)
@@ -35,10 +32,8 @@ def test_chow_threshold_and_perfect_verifier_boundaries() -> None:
     assert math.isclose(frontier.breakpoints[0], c_v / upside, rel_tol=0.0, abs_tol=1e-12)
     assert math.isclose(frontier.breakpoints[1], 1.0 - c_v / loss, rel_tol=0.0, abs_tol=1e-12)
 
-    # Check exact condition (1 - p) * L > c_V around upper boundary p = 0.80
     assert policy.decide(0.799, 7).regime == "verify"
     assert policy.decide(0.801, 7).regime == "trust"
-    # At exact equality (1 - p) * L == c_V, strict inequality fails so Trust is preferred
     assert policy.decide(0.80, 7).regime == "trust"
 
 
@@ -62,6 +57,41 @@ def test_multi_tier_ladder_ordering_and_parity() -> None:
         assert math.isclose(dec.expected_value, expected_line_val, rel_tol=1e-11, abs_tol=1e-11)
 
 
+def test_dynamic_bellman_cascade_stackelberg_batch_and_pickle() -> None:
+    t1 = VerificationTier("coarse_filter", cost=1.0, fn_rate=0.02, fp_rate=0.25)
+    t2 = VerificationTier("human_arb", cost=10.0, fn_rate=0.0, fp_rate=0.0)
+    policy = LadderPolicy([t1, t2], upside=60.0, loss=120.0, abstain_value=0.0)
+
+    ss = policy.decide(0.75, 1)
+    cas = policy.decide_cascade(0.75)
+    assert cas.expected_value > ss.expected_value + 2.0
+    assert cas.single_shot_gain > 2.0
+    assert cas.tier_id == "coarse_filter"
+    assert cas.pass_next_regime == "trust"
+    assert cas.fail_next_regime == "verify"
+    assert cas.fail_next_tier_id == "human_arb"
+    assert cas.fail_posterior is not None
+    assert math.isclose(
+        cas.fail_posterior,
+        policy.update_posterior(0.75, "coarse_filter", False),
+        abs_tol=1e-12,
+    )
+
+    cas_frontier = policy.cascade_thresholds()
+    assert len(cas_frontier.intervals) >= 3
+
+    q_stack = policy.stackelberg_audit_rate(20.0, 80.0, "coarse_filter")
+    assert math.isclose(q_stack, 20.0 / (0.98 * 100.0), abs_tol=1e-12)
+
+    batch = policy.decide_batch([0.05, 0.75, 0.99], [1, 2, 3])
+    assert [d.regime for d in batch] == ["abstain", "verify", "trust"]
+
+    restored = pickle.loads(pickle.dumps(policy))
+    assert math.isclose(
+        restored.decide_cascade(0.75).expected_value, cas.expected_value, abs_tol=1e-12
+    )
+
+
 def test_monotonicity_in_loss_and_verification_cost() -> None:
     base_tier = VerificationTier("audit", cost=5.0, fn_rate=0.05, fp_rate=0.02)
     expensive_tier = VerificationTier("audit", cost=14.0, fn_rate=0.05, fp_rate=0.02)
@@ -70,12 +100,10 @@ def test_monotonicity_in_loss_and_verification_cost() -> None:
     high_loss = LadderPolicy([base_tier], upside=50.0, loss=160.0, asr_prior=0.10, max_audit_rate=0.5)
     high_cost = LadderPolicy([expensive_tier], upside=50.0, loss=160.0, asr_prior=0.10, max_audit_rate=0.5)
 
-    # Increasing L increases Chow threshold, pushes Trust boundary higher, and raises spot-audit probability.
     assert high_loss.chow_threshold > low_loss.chow_threshold
     assert high_loss.thresholds().breakpoints[-1] > low_loss.thresholds().breakpoints[-1]
     assert high_loss.decide(0.98, 0).audit_probability > low_loss.decide(0.98, 0).audit_probability
 
-    # Increasing c_k shrinks total verification interval width and lowers expected utility in Verify regime.
     width_base = sum(
         s.p_high - s.p_low for s in high_loss.thresholds().intervals if s.regime == "verify"
     )
@@ -84,8 +112,6 @@ def test_monotonicity_in_loss_and_verification_cost() -> None:
     )
     assert width_expensive < width_base
     assert high_cost.decide(0.75, 0).expected_value < high_loss.decide(0.75, 0).expected_value
-
-    # Spot-audit probability decreases when cheapest tier cost increases.
     assert high_cost.decide(0.98, 0).audit_probability < high_loss.decide(0.98, 0).audit_probability
 
 
@@ -107,7 +133,6 @@ def test_spot_audit_convergence_and_determinism() -> None:
         max_audit_rate=0.50,
     )
 
-    # Exact closed-form q*(p, rho) uses cheapest tier c_{k*} = 2.0
     adv = rho * (1.0 - p) * loss
     expected_q = max(0.02, min(0.50, adv / (2.0 + adv)))
 
@@ -116,7 +141,6 @@ def test_spot_audit_convergence_and_determinism() -> None:
     for seed in range(n_trials):
         d1 = policy.decide(p, seed)
         d2 = policy.decide(p, seed)
-        # Strict determinism
         assert d1.regime == d2.regime
         assert d1.is_spot_audit == d2.is_spot_audit
         assert math.isclose(d1.audit_probability, expected_q, rel_tol=0.0, abs_tol=1e-12)
@@ -196,10 +220,11 @@ def test_policy_and_decide_validation_raises_value_error() -> None:
         policy.evaluate_frontier([0.5, 0.6], [1], [0, 1])
     with pytest.raises(ValueError):
         policy.evaluate_frontier([0.5], [2], [0])
+    with pytest.raises(ValueError):
+        LadderPolicy.from_bytes(b"invalid")
 
 
 def test_boundary_posteriors_max_u64_seed_and_outside_option() -> None:
-    # Empty ladder falls back to exact Chow threshold (L + O) / (H + L)
     empty_policy = LadderPolicy([], upside=60.0, loss=40.0, abstain_value=10.0)
     assert math.isclose(empty_policy.chow_threshold, 0.50, rel_tol=0.0, abs_tol=1e-12)
     assert empty_policy.decide(0.0, 0).regime == "abstain"
@@ -218,6 +243,7 @@ def test_boundary_posteriors_max_u64_seed_and_outside_option() -> None:
 
 def test_public_exports() -> None:
     assert set(assize.__all__) == {
+        "CascadeDecision",
         "Decision",
         "FrontierReport",
         "LadderPolicy",

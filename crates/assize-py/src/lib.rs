@@ -1,10 +1,12 @@
 use assize::{
-    AssizeError, Decision as CoreDecision, FrontierReport as CoreFrontierReport,
-    LadderPolicy as CoreLadderPolicy, PolicyFrontier as CorePolicyFrontier,
-    RegimeInterval as CoreRegimeInterval, VerificationTier as CoreVerificationTier,
+    AssizeError, CascadeDecision as CoreCascadeDecision, Decision as CoreDecision,
+    FrontierReport as CoreFrontierReport, LadderPolicy as CoreLadderPolicy,
+    PolicyFrontier as CorePolicyFrontier, RegimeInterval as CoreRegimeInterval,
+    VerificationTier as CoreVerificationTier,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 
 fn to_py_err(err: AssizeError) -> PyErr {
     PyValueError::new_err(err.to_string())
@@ -105,6 +107,75 @@ impl PyDecision {
             self.inner.audit_probability,
             self.inner.expected_value,
             self.inner.expected_residual_loss
+        )
+    }
+}
+
+#[pyclass(name = "CascadeDecision", module = "assize", frozen)]
+#[derive(Debug, Clone)]
+pub struct PyCascadeDecision {
+    inner: CoreCascadeDecision,
+}
+
+#[pymethods]
+impl PyCascadeDecision {
+    #[getter]
+    fn regime(&self) -> &'static str {
+        self.inner.regime.as_str()
+    }
+
+    #[getter]
+    fn tier_id(&self) -> Option<&str> {
+        self.inner.tier_id.as_deref()
+    }
+
+    #[getter]
+    fn expected_value(&self) -> f64 {
+        self.inner.expected_value
+    }
+
+    #[getter]
+    fn single_shot_gain(&self) -> f64 {
+        self.inner.single_shot_gain
+    }
+
+    #[getter]
+    fn pass_posterior(&self) -> Option<f64> {
+        self.inner.pass_posterior
+    }
+
+    #[getter]
+    fn fail_posterior(&self) -> Option<f64> {
+        self.inner.fail_posterior
+    }
+
+    #[getter]
+    fn pass_next_regime(&self) -> Option<&'static str> {
+        self.inner.pass_next_regime.map(|r| r.as_str())
+    }
+
+    #[getter]
+    fn pass_next_tier_id(&self) -> Option<&str> {
+        self.inner.pass_next_tier_id.as_deref()
+    }
+
+    #[getter]
+    fn fail_next_regime(&self) -> Option<&'static str> {
+        self.inner.fail_next_regime.map(|r| r.as_str())
+    }
+
+    #[getter]
+    fn fail_next_tier_id(&self) -> Option<&str> {
+        self.inner.fail_next_tier_id.as_deref()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "CascadeDecision(regime={:?}, tier_id={:?}, expected_value={:.6}, single_shot_gain={:.6})",
+            self.inner.regime.as_str(),
+            self.inner.tier_id,
+            self.inner.expected_value,
+            self.inner.single_shot_gain
         )
     }
 }
@@ -364,15 +435,62 @@ impl PyLadderPolicy {
         Ok(PyDecision { inner })
     }
 
+    fn decide_batch(
+        &self,
+        py: Python<'_>,
+        posteriors: Vec<f64>,
+        rng_seeds: Vec<i128>,
+    ) -> PyResult<Vec<PyDecision>> {
+        let mut checked_seeds = Vec::with_capacity(rng_seeds.len());
+        for s in rng_seeds {
+            checked_seeds.push(check_u64_seed(s)?);
+        }
+        let inner_ref = &self.inner;
+        let out = py
+            .allow_threads(|| inner_ref.decide_batch(&posteriors, &checked_seeds))
+            .map_err(to_py_err)?;
+        Ok(out.into_iter().map(|inner| PyDecision { inner }).collect())
+    }
+
+    fn decide_cascade(&self, posterior: f64) -> PyResult<PyCascadeDecision> {
+        let inner = self.inner.decide_cascade(posterior).map_err(to_py_err)?;
+        Ok(PyCascadeDecision { inner })
+    }
+
+    fn update_posterior(&self, posterior: f64, tier_id: &str, passed: bool) -> PyResult<f64> {
+        self.inner
+            .update_posterior(posterior, tier_id, passed)
+            .map_err(to_py_err)
+    }
+
+    #[pyo3(signature = (attacker_gain, catch_penalty, tier_id=None))]
+    fn stackelberg_audit_rate(
+        &self,
+        attacker_gain: f64,
+        catch_penalty: f64,
+        tier_id: Option<&str>,
+    ) -> PyResult<f64> {
+        self.inner
+            .stackelberg_audit_rate(attacker_gain, catch_penalty, tier_id)
+            .map_err(to_py_err)
+    }
+
     fn thresholds(&self) -> PyPolicyFrontier {
         PyPolicyFrontier {
             inner: self.inner.thresholds(),
         }
     }
 
+    fn cascade_thresholds(&self) -> PyPolicyFrontier {
+        PyPolicyFrontier {
+            inner: self.inner.cascade_thresholds(),
+        }
+    }
+
     #[pyo3(signature = (posteriors, outcomes, seeds, static_cutoff=0.85))]
     fn evaluate_frontier(
         &self,
+        py: Python<'_>,
         posteriors: Vec<f64>,
         outcomes: Vec<i64>,
         seeds: Vec<i128>,
@@ -394,16 +512,34 @@ impl PyLadderPolicy {
         for s in seeds {
             checked_seeds.push(check_u64_seed(s)?);
         }
-        let inner = self
-            .inner
-            .evaluate_frontier_with_cutoff(
-                &posteriors,
-                &checked_outcomes,
-                &checked_seeds,
-                static_cutoff,
-            )
+        let inner_ref = &self.inner;
+        let inner = py
+            .allow_threads(|| {
+                inner_ref.evaluate_frontier_with_cutoff(
+                    &posteriors,
+                    &checked_outcomes,
+                    &checked_seeds,
+                    static_cutoff,
+                )
+            })
             .map_err(to_py_err)?;
         Ok(PyFrontierReport { inner })
+    }
+
+    fn to_bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.inner.to_bytes())
+    }
+
+    #[staticmethod]
+    fn from_bytes(data: &[u8]) -> PyResult<Self> {
+        let inner = CoreLadderPolicy::from_bytes(data).map_err(to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<(PyObject, (Bound<'py, PyBytes>,))> {
+        let cls = py.get_type::<Self>();
+        let from_bytes = cls.getattr("from_bytes")?.unbind();
+        Ok((from_bytes, (self.to_bytes(py),)))
     }
 }
 
@@ -411,6 +547,7 @@ impl PyLadderPolicy {
 fn _assize(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyVerificationTier>()?;
     m.add_class::<PyDecision>()?;
+    m.add_class::<PyCascadeDecision>()?;
     m.add_class::<PyRegimeInterval>()?;
     m.add_class::<PyPolicyFrontier>()?;
     m.add_class::<PyFrontierReport>()?;

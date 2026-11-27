@@ -145,9 +145,12 @@ Consider binary latent state $Y \in \{0, 1\}$ ($1$ = valid, $0$ = failure) with 
 | :--- | :--- | :--- |
 | `VerificationTier` | `(id, cost, fn_rate=0.0, fp_rate=0.0)` | Validated noisy verification tier ($c_k > 0$, $\alpha_k, \beta_k \in [0, 1)$). |
 | `LadderPolicy` | `(tiers, upside, loss, abstain_value=0.0, asr_prior=0.0, min_audit_rate=0.0, max_audit_rate=0.25)` | Multi-tier costly verification & spot-audit policy. |
-| `policy.decide` | `(posterior, rng_seed) -> Decision` | Returns `regime`, `tier_id`, `is_spot_audit`, `audit_probability`, `expected_value`, `expected_residual_loss`. |
-| `policy.thresholds` | `() -> PolicyFrontier` | Exact analytical piecewise-linear `intervals`, `breakpoints`, and `chow_threshold`. |
-| `policy.evaluate_frontier` | `(posteriors, outcomes, seeds, static_cutoff=0.85) -> FrontierReport` | Counterfactual simulation vs. static cutoff and verify-all baselines. |
+| `policy.decide` | `(posterior, rng_seed) -> Decision` | $O(\log K)$ zero-alloc single-shot routing (`regime`, `tier_id`, `is_spot_audit`, `audit_probability`, `expected_value`, `expected_residual_loss`). |
+| `policy.decide_batch` | `(posteriors, rng_seeds) -> list[Decision]` | GIL-free vectorized batch decision routing. |
+| `policy.decide_cascade` | `(posterior) -> CascadeDecision` | Exact Smallwood–Sondik dynamic Bellman multi-stage cascade routing & lookahead escalation plan. |
+| `policy.thresholds` / `cascade_thresholds` | `() -> PolicyFrontier` | Exact analytical piecewise-linear single-shot and Bellman cascade frontiers. |
+| `policy.stackelberg_audit_rate` | `(attacker_gain, catch_penalty, tier_id=None) -> float` | Mookherjee–Png (1989) endogenous deterrence spot-audit probability. |
+| `policy.evaluate_frontier` | `(posteriors, outcomes, seeds, static_cutoff=0.85) -> FrontierReport` | Counterfactual simulation vs. static cutoff and verify-all baselines (`to_bytes` / `from_bytes` / `pickle` supported). |
 
 ---
 
@@ -158,7 +161,7 @@ Reproduce locally with `./.venv/bin/python benchmarks/bench_cost_frontier.py`:
 ```text
 assize Cost-Frontier Benchmark (N = 10,000, 11% adversarial failure tail)
 Frontier regimes : abstain:[0.000,0.213], verify(human_review):[0.213,0.610], verify(llm_judge):[0.610,0.940], verify(det_check):[0.940,0.992], trust:[0.992,1.000]
-Runtime          : 2.27 ms
+Runtime          : 1.53 ms
 ------------------------------------------------------------------------------
 Policy                  Verif Spend   Exploit Loss     Total Cost    Net Utility
 ------------------------------------------------------------------------------
@@ -180,7 +183,7 @@ assize audit rate: 91.15%
 | **`assize`** *(this repo)* | Costly State Verification & Spot Audits | Routes actions across inspection tiers and catches deceptive high-score tails (`-75.0%` cost vs. static cutoffs). |
 | [**`ville`**](https://github.com/david-engelmann/ville) | Anytime-Valid Betting E-Processes | Continuous sequential evals & drift detection without peeking inflation (`-63.6%` samples, valid $\alpha \le 5\%$). |
 | [**`brierbook`**](https://github.com/david-engelmann/brierbook) | Correlation-Discounted LMSR & Truth Serum | Discounts correlated LLM judge clones and rewards calibrated minority experts (`82.2%` vs. `63.0%` majority vote). |
-| [**`kantor`**](https://github.com/david-engelmann/kantor) | Shadow-Price Context & Graph Compiler | Compiles dependency-closed 3-hop prompts with KV-cache & untrusted surcharges (`99.2%` utility at `18.7%` eff. cost). |
+| [**`kantor`**](https://github.com/david-engelmann/kantor) | Shadow-Price Context & Graph Compiler | Compiles dependency-closed 3-hop prompts with KV-cache & untrusted surcharges (`100.3%` utility at `19.0%` eff. cost). |
 | [**`deror`**](https://github.com/david-engelmann/deror) | Karma Clearinghouse & Deadlock Netting | Non-monetary Gale-Shapley allocation, Tarjan/Johnson cycle netting & Jubilee (`1.0 ep` urgent p99, `0` lockouts). |
 
 ---

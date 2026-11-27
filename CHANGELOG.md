@@ -5,6 +5,14 @@ All notable changes to `assize` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-11-27
+
+### Added
+- Exact Smallwood–Sondik dynamic Bellman multi-stage cascade solver (`decide_cascade`, `cascade_thresholds`, `update_posterior`) for sequential multi-tier escalation.
+- Mookherjee–Png (1989) endogenous Stackelberg deterrence audit probability (`stackelberg_audit_rate`).
+- Vectorized `decide_batch` with Python GIL release (`py.allow_threads`), Neumaier compensated frontier summation, and deterministic binary snapshots (`to_bytes` / `from_bytes` + `pickle` support).
+- Precomputed CHT envelope dispatch reducing single-decision latency from $O(K)$ linear scan to zero-allocation $O(\log K)$ binary search.
+
 ## [0.1.0] - 2026-11-27
 
 ### Added

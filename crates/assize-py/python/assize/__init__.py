@@ -1,6 +1,7 @@
 """assize: Costly state verification ladder and randomized spot-audit scheduler."""
 
 from ._assize import (
+    CascadeDecision,
     Decision,
     FrontierReport,
     LadderPolicy,
@@ -10,6 +11,7 @@ from ._assize import (
 )
 
 __all__ = [
+    "CascadeDecision",
     "Decision",
     "FrontierReport",
     "LadderPolicy",

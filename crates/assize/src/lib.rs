@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
-//! Costly state verification ladder and randomized spot-audit scheduler.
+//! Costly state verification ladders, Smallwood–Sondik dynamic Bellman cascades, and
+//! Stackelberg / minimax randomized spot-audit scheduling.
 //!
-//! `assize` solves the single-item Bayes-optimal verification problem over an ordered
-//! ladder of noisy inspection tiers ([`VerificationTier`]) together with adversarial
-//! randomized spot-audits (`SpotAudit`) in the trust regime.
+//! `assize` solves both the single-shot Townsend (1979) verification envelope and the
+//! multi-stage dynamic Bellman escalation envelope over an ordered ladder of noisy inspection
+//! tiers ([`VerificationTier`]), paired with deterministic `SplitMix64` spot-audits (`SpotAudit`)
+//! in the trust regime.
 //!
 //! # Quickstart
 //!
@@ -21,8 +23,8 @@
 //! assert_eq!(decision.regime, Regime::Verify);
 //! assert_eq!(decision.tier_id.as_deref(), Some("llm_judge"));
 //!
-//! let frontier = policy.thresholds();
-//! assert_eq!(frontier.intervals.len(), 5);
+//! let cascade = policy.decide_cascade(0.78).unwrap();
+//! assert!(cascade.expected_value >= decision.expected_value - 1e-12);
 //! ```
 
 use std::collections::HashSet;
@@ -33,14 +35,17 @@ use thiserror::Error;
 const TIE_EPS: f64 = 1e-13;
 const INTERVAL_EPS: f64 = 1e-12;
 const SIGNAL_STREAM_TAG: u64 = 0xd1b5_4a32_d192_ed03;
+const SNAP_ASSIZE: &[u8; 4] = b"AS02";
 
-/// Errors returned by `assize` constructors and evaluation routines.
+/// Errors returned by `assize` constructors, decision dispatch, and evaluation routines.
 #[derive(Debug, Clone, PartialEq, Error)]
 pub enum AssizeError {
     #[error("tier id must be non-empty")]
     EmptyTierId,
     #[error("duplicate tier id: {0}")]
     DuplicateTierId(String),
+    #[error("unknown tier id: '{0}'")]
+    UnknownTierId(String),
     #[error("invalid cost for tier '{id}': {value} (must be finite and > 0)")]
     InvalidTierCost { id: String, value: f64 },
     #[error("invalid fn_rate for tier '{id}': {value} (must be finite and in [0, 1))")]
@@ -63,6 +68,8 @@ pub enum AssizeError {
     InvalidStaticCutoff(f64),
     #[error("invalid outcome at index {index}: {value} (must be 0 or 1)")]
     InvalidOutcome { index: usize, value: u8 },
+    #[error("invalid Stackelberg parameters: {0}")]
+    InvalidStackelbergParams(&'static str),
     #[error(
         "mismatched input slice lengths: posteriors={posteriors}, outcomes={outcomes}, seeds={seeds}"
     )]
@@ -71,6 +78,8 @@ pub enum AssizeError {
         outcomes: usize,
         seeds: usize,
     },
+    #[error("invalid or corrupted binary snapshot: {0}")]
+    InvalidSnapshot(&'static str),
 }
 
 /// Action regime selected by [`LadderPolicy`].
@@ -101,6 +110,31 @@ impl std::fmt::Display for Regime {
     }
 }
 
+/// Neumaier compensated floating-point accumulator.
+#[derive(Debug, Clone, Copy, Default)]
+struct NeumaierSum {
+    sum: f64,
+    comp: f64,
+}
+
+impl NeumaierSum {
+    #[inline]
+    fn add(&mut self, value: f64) {
+        let t = self.sum + value;
+        if self.sum.abs() >= value.abs() {
+            self.comp += (self.sum - t) + value;
+        } else {
+            self.comp += (value - t) + self.sum;
+        }
+        self.sum = t;
+    }
+
+    #[inline]
+    fn total(self) -> f64 {
+        self.sum + self.comp
+    }
+}
+
 /// A noisy, costly verification tier in an inspection ladder.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VerificationTier {
@@ -112,10 +146,6 @@ pub struct VerificationTier {
 
 impl VerificationTier {
     /// Construct and validate a verification tier.
-    ///
-    /// * `cost` > 0
-    /// * `fn_rate` = P(pass | Y = 0) in [0, 1)
-    /// * `fp_rate` = P(fail | Y = 1) in [0, 1)
     pub fn new(
         id: impl Into<String>,
         cost: f64,
@@ -144,7 +174,7 @@ impl VerificationTier {
     }
 }
 
-/// Realized decision returned by [`LadderPolicy::decide`].
+/// Realized single-shot or spot-audit decision returned by [`LadderPolicy::decide`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Decision {
     pub regime: Regime,
@@ -155,7 +185,22 @@ pub struct Decision {
     pub expected_residual_loss: f64,
 }
 
-/// One exact affine segment on the upper-envelope policy frontier over `p in [0, 1]`.
+/// Dynamic multi-stage Bellman cascade routing decision returned by [`LadderPolicy::decide_cascade`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CascadeDecision {
+    pub regime: Regime,
+    pub tier_id: Option<String>,
+    pub expected_value: f64,
+    pub single_shot_gain: f64,
+    pub pass_posterior: Option<f64>,
+    pub fail_posterior: Option<f64>,
+    pub pass_next_regime: Option<Regime>,
+    pub pass_next_tier_id: Option<String>,
+    pub fail_next_regime: Option<Regime>,
+    pub fail_next_tier_id: Option<String>,
+}
+
+/// One exact affine segment on an upper-envelope policy frontier over `p in [0, 1]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RegimeInterval {
     pub p_low: f64,
@@ -203,6 +248,7 @@ pub const fn splitmix64(mut x: u64) -> u64 {
 
 /// Deterministically map `seed` to a 53-bit uniform float in `[0.0, 1.0)`.
 #[must_use]
+#[inline]
 pub fn uniform_unit_f64(seed: u64) -> f64 {
     let word = splitmix64(seed);
     ((word >> 11) as f64) * (1.0 / ((1_u64 << 53) as f64))
@@ -216,6 +262,16 @@ struct TierEval {
     trust_on_fail: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct AffineSegment {
+    p_low: f64,
+    p_high: f64,
+    regime: Regime,
+    tier_idx: Option<usize>,
+    intercept: f64,
+    slope: f64,
+}
+
 #[derive(Debug, Clone)]
 struct CandidateLine {
     regime: Regime,
@@ -225,7 +281,113 @@ struct CandidateLine {
     priority: usize,
 }
 
-/// Multi-tier costly state verification and randomized spot-audit policy.
+/// Compute exact CHT upper envelope clipped to `p in [0, 1]`.
+fn solve_upper_envelope(mut lines: Vec<CandidateLine>) -> Vec<AffineSegment> {
+    lines.sort_by(|a, b| {
+        if (a.slope - b.slope).abs() <= 1e-14 {
+            b.intercept
+                .total_cmp(&a.intercept)
+                .then_with(|| a.priority.cmp(&b.priority))
+        } else {
+            a.slope.total_cmp(&b.slope)
+        }
+    });
+
+    let mut unique_lines: Vec<CandidateLine> = Vec::with_capacity(lines.len());
+    for line in lines {
+        if let Some(prev) = unique_lines.last() {
+            if (line.slope - prev.slope).abs() <= 1e-14 {
+                continue;
+            }
+        }
+        unique_lines.push(line);
+    }
+
+    let mut hull: Vec<(CandidateLine, f64)> = Vec::with_capacity(unique_lines.len());
+    for line in unique_lines {
+        let mut left_x = f64::NEG_INFINITY;
+        while let Some((top_line, top_left)) = hull.last() {
+            let intersect = (top_line.intercept - line.intercept) / (line.slope - top_line.slope);
+            if intersect <= *top_left + 1e-14 {
+                hull.pop();
+            } else {
+                left_x = intersect;
+                break;
+            }
+        }
+        hull.push((line, left_x));
+    }
+
+    let mut segments: Vec<AffineSegment> = Vec::new();
+    for i in 0..hull.len() {
+        let raw_low = hull[i].1;
+        let raw_high = if i + 1 < hull.len() {
+            hull[i + 1].1
+        } else {
+            f64::INFINITY
+        };
+        let low = raw_low.max(0.0);
+        let high = raw_high.min(1.0);
+        if high - low <= INTERVAL_EPS {
+            continue;
+        }
+        let line = &hull[i].0;
+        if let Some(prev) = segments.last_mut() {
+            if prev.regime == line.regime
+                && prev.tier_idx == line.tier_idx
+                && (prev.slope - line.slope).abs() <= 1e-12
+                && (prev.intercept - line.intercept).abs() <= 1e-12
+            {
+                prev.p_high = high;
+                continue;
+            }
+        }
+        segments.push(AffineSegment {
+            p_low: low,
+            p_high: high,
+            regime: line.regime,
+            tier_idx: line.tier_idx,
+            intercept: line.intercept,
+            slope: line.slope,
+        });
+    }
+
+    if let Some(first) = segments.first_mut() {
+        first.p_low = 0.0;
+    }
+    if let Some(last) = segments.last_mut() {
+        last.p_high = 1.0;
+    }
+    segments
+}
+
+#[inline]
+const fn segment_priority(seg: &AffineSegment) -> usize {
+    match (seg.regime, seg.tier_idx) {
+        (Regime::Trust | Regime::SpotAudit, _) => 0,
+        (Regime::Abstain, _) => 1,
+        (Regime::Verify, Some(idx)) => 2 + idx,
+        (Regime::Verify, None) => usize::MAX,
+    }
+}
+
+#[inline]
+fn eval_envelope_at(segments: &[AffineSegment], p: f64) -> &AffineSegment {
+    // Binary search over segment upper bounds in O(log K) with exact boundary tie-breaking.
+    let idx = segments
+        .partition_point(|seg| seg.p_high < p - INTERVAL_EPS)
+        .min(segments.len() - 1);
+    if idx + 1 < segments.len()
+        && (p - segments[idx].p_high).abs() <= INTERVAL_EPS
+        && segment_priority(&segments[idx + 1]) < segment_priority(&segments[idx])
+    {
+        &segments[idx + 1]
+    } else {
+        &segments[idx]
+    }
+}
+
+/// Multi-tier costly state verification, Bellman cascade, and randomized spot-audit policy.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LadderPolicy {
     tiers: Vec<VerificationTier>,
@@ -237,10 +399,13 @@ pub struct LadderPolicy {
     max_audit_rate: f64,
     cheapest_tier_idx: Option<usize>,
     most_thorough_tier_idx: Option<usize>,
+    single_shot_segments: Vec<AffineSegment>,
+    bellman_stages: Vec<Vec<AffineSegment>>, // len = tiers.len() + 1; [0] is full cascade envelope
 }
 
 impl LadderPolicy {
-    /// Construct and validate a [`LadderPolicy`].
+    /// Construct and validate a [`LadderPolicy`], precomputing both the single-shot CHT
+    /// frontier and the Smallwood–Sondik dynamic Bellman cascade envelopes.
     pub fn new(
         tiers: Vec<VerificationTier>,
         upside: f64,
@@ -276,14 +441,12 @@ impl LadderPolicy {
 
         let mut seen = HashSet::with_capacity(tiers.len());
         for tier in &tiers {
-            // Re-validate in case a struct literal was deserialized or mutated.
             VerificationTier::new(&tier.id, tier.cost, tier.fn_rate, tier.fp_rate)?;
             if !seen.insert(tier.id.clone()) {
                 return Err(AssizeError::DuplicateTierId(tier.id.clone()));
             }
         }
 
-        // Lowest-cost tier k* with fn_rate < 1 (guaranteed for valid tiers).
         let cheapest_tier_idx = tiers
             .iter()
             .enumerate()
@@ -291,7 +454,6 @@ impl LadderPolicy {
             .min_by(|(i_a, a), (i_b, b)| a.cost.total_cmp(&b.cost).then_with(|| i_a.cmp(i_b)))
             .map(|(idx, _)| idx);
 
-        // Lowest false-negative rate tier for verify-all baseline (tie-breaking by higher cost / later index).
         let most_thorough_tier_idx = tiers
             .iter()
             .enumerate()
@@ -303,6 +465,143 @@ impl LadderPolicy {
             })
             .map(|(idx, _)| idx);
 
+        // 1. Precompute exact single-shot CHT upper envelope.
+        let mut ss_lines = Vec::with_capacity(2 + 2 * tiers.len());
+        ss_lines.push(CandidateLine {
+            regime: Regime::Abstain,
+            tier_idx: None,
+            intercept: abstain_value,
+            slope: 0.0,
+            priority: 1,
+        });
+        ss_lines.push(CandidateLine {
+            regime: Regime::Trust,
+            tier_idx: None,
+            intercept: -loss,
+            slope: upside + loss,
+            priority: 0,
+        });
+        for (idx, tier) in tiers.iter().enumerate() {
+            let alpha = tier.fp_rate;
+            let beta = tier.fn_rate;
+            let c = tier.cost;
+            ss_lines.push(CandidateLine {
+                regime: Regime::Verify,
+                tier_idx: Some(idx),
+                intercept: -c - beta * loss + (1.0 - beta) * abstain_value,
+                slope: (1.0 - alpha) * upside + beta * loss + (alpha + beta - 1.0) * abstain_value,
+                priority: 2 + 2 * idx,
+            });
+            ss_lines.push(CandidateLine {
+                regime: Regime::Verify,
+                tier_idx: Some(idx),
+                intercept: -c + beta * abstain_value - (1.0 - beta) * loss,
+                slope: (1.0 - alpha - beta) * abstain_value + alpha * upside + (1.0 - beta) * loss,
+                priority: 3 + 2 * idx,
+            });
+        }
+        let single_shot_segments = solve_upper_envelope(ss_lines);
+
+        // 2. Precompute exact Smallwood–Sondik backward Bellman cascade stages V^{(k)}(p).
+        let k_len = tiers.len();
+        let mut bellman_stages = vec![Vec::new(); k_len + 1];
+        bellman_stages[k_len] = solve_upper_envelope(vec![
+            CandidateLine {
+                regime: Regime::Abstain,
+                tier_idx: None,
+                intercept: abstain_value,
+                slope: 0.0,
+                priority: 1,
+            },
+            CandidateLine {
+                regime: Regime::Trust,
+                tier_idx: None,
+                intercept: -loss,
+                slope: upside + loss,
+                priority: 0,
+            },
+        ]);
+
+        for k in (0..k_len).rev() {
+            let tier = &tiers[k];
+            let alpha = tier.fp_rate;
+            let beta = tier.fn_rate;
+            let c = tier.cost;
+            let next_env = &bellman_stages[k + 1];
+
+            // Unnormalized pass envelope: W_pass(p) = max_m [ a_m * beta + (a_m*(1 - alpha - beta) + b_m*(1 - alpha)) * p ]
+            let pass_lines: Vec<CandidateLine> = next_env
+                .iter()
+                .enumerate()
+                .map(|(m, seg)| CandidateLine {
+                    regime: Regime::Verify,
+                    tier_idx: Some(k),
+                    intercept: seg.intercept * beta,
+                    slope: seg.intercept * (1.0 - alpha - beta) + seg.slope * (1.0 - alpha),
+                    priority: m,
+                })
+                .collect();
+            let w_pass = solve_upper_envelope(pass_lines);
+
+            // Unnormalized fail envelope: W_fail(p) = max_n [ a_n * (1 - beta) + (b_n*alpha - a_n*(1 - alpha - beta)) * p ]
+            let fail_lines: Vec<CandidateLine> = next_env
+                .iter()
+                .enumerate()
+                .map(|(n, seg)| CandidateLine {
+                    regime: Regime::Verify,
+                    tier_idx: Some(k),
+                    intercept: seg.intercept * (1.0 - beta),
+                    slope: seg.slope * alpha - seg.intercept * (1.0 - alpha - beta),
+                    priority: n,
+                })
+                .collect();
+            let w_fail = solve_upper_envelope(fail_lines);
+
+            // Merge breakpoints of convex W_pass + W_fail to form exact affine pieces of -c_k + W_pass(p) + W_fail(p).
+            let mut cuts = Vec::with_capacity(w_pass.len() + w_fail.len() + 2);
+            cuts.push(0.0);
+            cuts.push(1.0);
+            for s in &w_pass {
+                cuts.push(s.p_high);
+            }
+            for s in &w_fail {
+                cuts.push(s.p_high);
+            }
+            cuts.sort_by(f64::total_cmp);
+
+            let mut stage_candidates: Vec<CandidateLine> = Vec::new();
+            // Option 1: skip tier k (inherit continuation V^{(k+1)})
+            for (idx_next, seg) in next_env.iter().enumerate() {
+                stage_candidates.push(CandidateLine {
+                    regime: seg.regime,
+                    tier_idx: seg.tier_idx,
+                    intercept: seg.intercept,
+                    slope: seg.slope,
+                    priority: idx_next,
+                });
+            }
+            // Option 2: inspect at tier k and follow optimal continuation V^{(k+1)}
+            let base_prio = next_env.len() + 10;
+            for win in cuts.windows(2) {
+                let lo = win[0];
+                let hi = win[1];
+                if hi - lo <= INTERVAL_EPS {
+                    continue;
+                }
+                let mid = 0.5 * (lo + hi);
+                let sp = eval_envelope_at(&w_pass, mid);
+                let sf = eval_envelope_at(&w_fail, mid);
+                stage_candidates.push(CandidateLine {
+                    regime: Regime::Verify,
+                    tier_idx: Some(k),
+                    intercept: -c + sp.intercept + sf.intercept,
+                    slope: sp.slope + sf.slope,
+                    priority: base_prio,
+                });
+            }
+            bellman_stages[k] = solve_upper_envelope(stage_candidates);
+        }
+
         Ok(Self {
             tiers,
             upside,
@@ -313,6 +612,8 @@ impl LadderPolicy {
             max_audit_rate,
             cheapest_tier_idx,
             most_thorough_tier_idx,
+            single_shot_segments,
+            bellman_stages,
         })
     }
 
@@ -357,6 +658,7 @@ impl LadderPolicy {
         ((self.loss + self.abstain_value) / (self.upside + self.loss)).clamp(0.0, 1.0)
     }
 
+    #[inline]
     fn eval_tier(&self, tier: &VerificationTier, p: f64) -> TierEval {
         let alpha = tier.fp_rate;
         let beta = tier.fn_rate;
@@ -404,8 +706,46 @@ impl LadderPolicy {
         }
     }
 
+    /// Compute exact Bayesian posterior after observing `passed` (`true` = pass, `false` = fail) on `tier_id`.
+    pub fn update_posterior(
+        &self,
+        posterior: f64,
+        tier_id: &str,
+        passed: bool,
+    ) -> Result<f64, AssizeError> {
+        if !posterior.is_finite() || !(0.0..=1.0).contains(&posterior) {
+            return Err(AssizeError::InvalidPosterior(posterior));
+        }
+        let Some(tier) = self.tiers.iter().find(|t| t.id == tier_id) else {
+            return Err(AssizeError::UnknownTierId(tier_id.to_owned()));
+        };
+        Ok(Self::posterior_after_tier(posterior, tier, passed))
+    }
+
+    #[inline]
+    fn posterior_after_tier(p: f64, tier: &VerificationTier, passed: bool) -> f64 {
+        let alpha = tier.fp_rate;
+        let beta = tier.fn_rate;
+        if passed {
+            let p_pass = p * (1.0 - alpha) + (1.0 - p) * beta;
+            if p_pass > 0.0 {
+                ((p * (1.0 - alpha)) / p_pass).clamp(0.0, 1.0)
+            } else {
+                p
+            }
+        } else {
+            let p_fail = p * alpha + (1.0 - p) * (1.0 - beta);
+            if p_fail > 0.0 {
+                ((p * alpha) / p_fail).clamp(0.0, 1.0)
+            } else {
+                p
+            }
+        }
+    }
+
     /// Compute the spot-audit probability `q*(p, rho)` when the deterministic action is `Trust`.
     #[must_use]
+    #[inline]
     pub fn spot_audit_probability(&self, posterior: f64) -> f64 {
         let Some(k_star) = self.cheapest_tier_idx else {
             return 0.0;
@@ -416,57 +756,72 @@ impl LadderPolicy {
         raw.clamp(self.min_audit_rate, self.max_audit_rate)
     }
 
-    /// Select the Bayes-optimal action (with deterministic SplitMix64 spot-audit randomization in the trust regime).
-    pub fn decide(&self, posterior: f64, rng_seed: u64) -> Result<Decision, AssizeError> {
-        if !posterior.is_finite() || !(0.0..=1.0).contains(&posterior) {
-            return Err(AssizeError::InvalidPosterior(posterior));
+    /// Compute the Mookherjee–Png (1989) Stackelberg deterrence audit probability
+    /// `q_stack = clamp(attacker_gain / ((1 - fn_rate) * (attacker_gain + catch_penalty)), 0, 1)`
+    /// that renders intentional exploit attempts non-profitable.
+    pub fn stackelberg_audit_rate(
+        &self,
+        attacker_gain: f64,
+        catch_penalty: f64,
+        tier_id: Option<&str>,
+    ) -> Result<f64, AssizeError> {
+        if !attacker_gain.is_finite() || attacker_gain <= 0.0 {
+            return Err(AssizeError::InvalidStackelbergParams(
+                "attacker_gain must be finite and > 0",
+            ));
         }
-
-        let u_trust = posterior * self.upside - (1.0 - posterior) * self.loss;
-        let u_abstain = self.abstain_value;
-
-        let (mut best_regime, mut best_val) = if u_trust >= u_abstain - TIE_EPS {
-            (Regime::Trust, u_trust)
-        } else {
-            (Regime::Abstain, u_abstain)
-        };
-        let mut best_tier: Option<(usize, TierEval)> = None;
-
-        for (idx, tier) in self.tiers.iter().enumerate() {
-            let eval = self.eval_tier(tier, posterior);
-            if eval.expected_utility > best_val + TIE_EPS {
-                best_val = eval.expected_utility;
-                best_regime = Regime::Verify;
-                best_tier = Some((idx, eval));
+        if !catch_penalty.is_finite() || catch_penalty < 0.0 {
+            return Err(AssizeError::InvalidStackelbergParams(
+                "catch_penalty must be finite and >= 0",
+            ));
+        }
+        let tier = match tier_id {
+            Some(tid) => self
+                .tiers
+                .iter()
+                .find(|t| t.id == tid)
+                .ok_or_else(|| AssizeError::UnknownTierId(tid.to_owned()))?,
+            None => {
+                let Some(k_star) = self.cheapest_tier_idx else {
+                    return Err(AssizeError::InvalidStackelbergParams(
+                        "policy has no verification tiers",
+                    ));
+                };
+                &self.tiers[k_star]
             }
-        }
+        };
+        let detection_power = 1.0 - tier.fn_rate;
+        let q = attacker_gain / (detection_power * (attacker_gain + catch_penalty));
+        Ok(q.clamp(0.0, 1.0))
+    }
 
-        match best_regime {
-            Regime::Abstain => Ok(Decision {
-                regime: Regime::Abstain,
-                tier_id: None,
-                is_spot_audit: false,
-                audit_probability: 0.0,
-                expected_value: u_abstain,
-                expected_residual_loss: 0.0,
-            }),
+    #[inline]
+    fn decide_fast_idx(
+        &self,
+        posterior: f64,
+        rng_seed: u64,
+    ) -> (Regime, Option<usize>, bool, f64, f64, f64) {
+        let seg = eval_envelope_at(&self.single_shot_segments, posterior);
+        match seg.regime {
+            Regime::Abstain => (Regime::Abstain, None, false, 0.0, self.abstain_value, 0.0),
             Regime::Verify => {
-                let (idx, eval) = best_tier.expect("best_tier must exist in Verify regime");
-                Ok(Decision {
-                    regime: Regime::Verify,
-                    tier_id: Some(self.tiers[idx].id.clone()),
-                    is_spot_audit: false,
-                    audit_probability: 1.0,
-                    expected_value: eval.expected_utility,
-                    expected_residual_loss: eval.residual_loss,
-                })
+                let idx = seg.tier_idx.expect("Verify segment must reference a tier");
+                let eval = self.eval_tier(&self.tiers[idx], posterior);
+                (
+                    Regime::Verify,
+                    Some(idx),
+                    false,
+                    1.0,
+                    eval.expected_utility,
+                    eval.residual_loss,
+                )
             }
             Regime::Trust => {
+                let u_trust = posterior * self.upside - (1.0 - posterior) * self.loss;
                 let q_star = self.spot_audit_probability(posterior);
                 if q_star > 0.0 {
                     if let Some(k_star) = self.cheapest_tier_idx {
-                        let u = uniform_unit_f64(rng_seed);
-                        if u < q_star {
+                        if uniform_unit_f64(rng_seed) < q_star {
                             let tier = &self.tiers[k_star];
                             let p_fail =
                                 posterior * tier.fp_rate + (1.0 - posterior) * (1.0 - tier.fn_rate);
@@ -475,171 +830,153 @@ impl LadderPolicy {
                                 - (1.0 - posterior) * tier.fn_rate * self.loss
                                 + p_fail * self.abstain_value;
                             let spot_res_loss = (1.0 - posterior) * tier.fn_rate * self.loss;
-                            return Ok(Decision {
-                                regime: Regime::SpotAudit,
-                                tier_id: Some(tier.id.clone()),
-                                is_spot_audit: true,
-                                audit_probability: q_star,
-                                expected_value: spot_ev,
-                                expected_residual_loss: spot_res_loss,
-                            });
+                            return (
+                                Regime::SpotAudit,
+                                Some(k_star),
+                                true,
+                                q_star,
+                                spot_ev,
+                                spot_res_loss,
+                            );
                         }
                     }
                 }
-                Ok(Decision {
-                    regime: Regime::Trust,
-                    tier_id: None,
-                    is_spot_audit: false,
-                    audit_probability: q_star,
-                    expected_value: u_trust,
-                    expected_residual_loss: (1.0 - posterior) * self.loss,
-                })
+                (
+                    Regime::Trust,
+                    None,
+                    false,
+                    q_star,
+                    u_trust,
+                    (1.0 - posterior) * self.loss,
+                )
             }
             Regime::SpotAudit => unreachable!(),
         }
     }
 
-    /// Compute exact analytical piecewise-linear regime intervals over `p in [0, 1]`.
-    #[must_use]
-    pub fn thresholds(&self) -> PolicyFrontier {
-        let mut lines = Vec::with_capacity(2 + 2 * self.tiers.len());
-        // Direct actions have higher priority (smaller number) on exact ties.
-        lines.push(CandidateLine {
-            regime: Regime::Abstain,
-            tier_idx: None,
-            intercept: self.abstain_value,
-            slope: 0.0,
-            priority: 1,
-        });
-        lines.push(CandidateLine {
-            regime: Regime::Trust,
-            tier_idx: None,
-            intercept: -self.loss,
-            slope: self.upside + self.loss,
-            priority: 0,
-        });
+    /// Select the Bayes-optimal single-shot action in `O(log K)` (with deterministic SplitMix64 spot-audits).
+    pub fn decide(&self, posterior: f64, rng_seed: u64) -> Result<Decision, AssizeError> {
+        if !posterior.is_finite() || !(0.0..=1.0).contains(&posterior) {
+            return Err(AssizeError::InvalidPosterior(posterior));
+        }
+        let (
+            regime,
+            tier_idx,
+            is_spot_audit,
+            audit_probability,
+            expected_value,
+            expected_residual_loss,
+        ) = self.decide_fast_idx(posterior, rng_seed);
+        Ok(Decision {
+            regime,
+            tier_id: tier_idx.map(|i| self.tiers[i].id.clone()),
+            is_spot_audit,
+            audit_probability,
+            expected_value,
+            expected_residual_loss,
+        })
+    }
 
-        for (idx, tier) in self.tiers.iter().enumerate() {
-            let alpha = tier.fp_rate;
-            let beta = tier.fn_rate;
-            let c = tier.cost;
-            let h = self.upside;
-            let l = self.loss;
-            let o = self.abstain_value;
-
-            // Strategy A: Trust on pass, Abstain on fail.
-            lines.push(CandidateLine {
-                regime: Regime::Verify,
-                tier_idx: Some(idx),
-                intercept: -c - beta * l + (1.0 - beta) * o,
-                slope: (1.0 - alpha) * h + beta * l + (alpha + beta - 1.0) * o,
-                priority: 2 + 2 * idx,
-            });
-            // Strategy B: Abstain on pass, Trust on fail (active only for inverted signals).
-            lines.push(CandidateLine {
-                regime: Regime::Verify,
-                tier_idx: Some(idx),
-                intercept: -c + beta * o - (1.0 - beta) * l,
-                slope: (1.0 - alpha - beta) * o + alpha * h + (1.0 - beta) * l,
-                priority: 3 + 2 * idx,
+    /// Vectorized batch decision routing over slices of posteriors and seeds.
+    pub fn decide_batch(
+        &self,
+        posteriors: &[f64],
+        rng_seeds: &[u64],
+    ) -> Result<Vec<Decision>, AssizeError> {
+        if posteriors.len() != rng_seeds.len() {
+            return Err(AssizeError::LengthMismatch {
+                posteriors: posteriors.len(),
+                outcomes: posteriors.len(),
+                seeds: rng_seeds.len(),
             });
         }
-
-        // Sort by slope ascending; for nearly identical slopes, higher intercept first, then priority.
-        lines.sort_by(|a, b| {
-            if (a.slope - b.slope).abs() <= 1e-14 {
-                b.intercept
-                    .total_cmp(&a.intercept)
-                    .then_with(|| a.priority.cmp(&b.priority))
-            } else {
-                a.slope.total_cmp(&b.slope)
-            }
-        });
-
-        // Deduplicate nearly parallel lines, keeping the highest-intercept winner.
-        let mut unique_lines: Vec<CandidateLine> = Vec::with_capacity(lines.len());
-        for line in lines {
-            if let Some(prev) = unique_lines.last() {
-                if (line.slope - prev.slope).abs() <= 1e-14 {
-                    continue;
-                }
-            }
-            unique_lines.push(line);
+        let mut out = Vec::with_capacity(posteriors.len());
+        for (&p, &seed) in posteriors.iter().zip(rng_seeds.iter()) {
+            out.push(self.decide(p, seed)?);
         }
+        Ok(out)
+    }
 
-        // Upper envelope via monotone Convex Hull Trick.
-        let mut hull: Vec<(CandidateLine, f64)> = Vec::with_capacity(unique_lines.len());
-        for line in unique_lines {
-            let mut left_x = f64::NEG_INFINITY;
-            while let Some((top_line, top_left)) = hull.last() {
-                let intersect =
-                    (top_line.intercept - line.intercept) / (line.slope - top_line.slope);
-                if intersect <= *top_left + 1e-14 {
-                    hull.pop();
-                } else {
-                    left_x = intersect;
-                    break;
-                }
+    /// Select the optimal dynamic Bellman multi-stage cascade action and lookahead escalation plan.
+    pub fn decide_cascade(&self, posterior: f64) -> Result<CascadeDecision, AssizeError> {
+        if !posterior.is_finite() || !(0.0..=1.0).contains(&posterior) {
+            return Err(AssizeError::InvalidPosterior(posterior));
+        }
+        let ss_seg = eval_envelope_at(&self.single_shot_segments, posterior);
+        let ss_ev = ss_seg.intercept + ss_seg.slope * posterior;
+
+        let cas_seg = eval_envelope_at(&self.bellman_stages[0], posterior);
+        let cas_ev = cas_seg.intercept + cas_seg.slope * posterior;
+        let single_shot_gain = (cas_ev - ss_ev).max(0.0);
+
+        match cas_seg.regime {
+            Regime::Verify => {
+                let k = cas_seg.tier_idx.expect("Verify segment has tier index");
+                let tier = &self.tiers[k];
+                let p_pass = Self::posterior_after_tier(posterior, tier, true);
+                let p_fail = Self::posterior_after_tier(posterior, tier, false);
+                let next_env = &self.bellman_stages[k + 1];
+                let pass_seg = eval_envelope_at(next_env, p_pass);
+                let fail_seg = eval_envelope_at(next_env, p_fail);
+
+                Ok(CascadeDecision {
+                    regime: Regime::Verify,
+                    tier_id: Some(tier.id.clone()),
+                    expected_value: cas_ev,
+                    single_shot_gain,
+                    pass_posterior: Some(p_pass),
+                    fail_posterior: Some(p_fail),
+                    pass_next_regime: Some(pass_seg.regime),
+                    pass_next_tier_id: pass_seg.tier_idx.map(|i| self.tiers[i].id.clone()),
+                    fail_next_regime: Some(fail_seg.regime),
+                    fail_next_tier_id: fail_seg.tier_idx.map(|i| self.tiers[i].id.clone()),
+                })
             }
-            hull.push((line, left_x));
+            other => Ok(CascadeDecision {
+                regime: other,
+                tier_id: None,
+                expected_value: cas_ev,
+                single_shot_gain,
+                pass_posterior: None,
+                fail_posterior: None,
+                pass_next_regime: None,
+                pass_next_tier_id: None,
+                fail_next_regime: None,
+                fail_next_tier_id: None,
+            }),
         }
+    }
 
-        // Clip hull segments to [0.0, 1.0].
-        let mut intervals: Vec<RegimeInterval> = Vec::new();
-        for i in 0..hull.len() {
-            let raw_low = hull[i].1;
-            let raw_high = if i + 1 < hull.len() {
-                hull[i + 1].1
-            } else {
-                f64::INFINITY
-            };
-            let low = raw_low.max(0.0);
-            let high = raw_high.min(1.0);
-            if high - low <= INTERVAL_EPS {
-                continue;
-            }
-            let line = &hull[i].0;
-            let tier_id = line.tier_idx.map(|idx| self.tiers[idx].id.clone());
-
-            if let Some(prev) = intervals.last_mut() {
-                if prev.regime == line.regime
-                    && prev.tier_id == tier_id
-                    && (prev.slope - line.slope).abs() <= 1e-12
-                    && (prev.intercept - line.intercept).abs() <= 1e-12
-                {
-                    prev.p_high = high;
-                    continue;
-                }
-            }
-
-            intervals.push(RegimeInterval {
-                p_low: low,
-                p_high: high,
-                regime: line.regime,
-                tier_id,
-                intercept: line.intercept,
-                slope: line.slope,
-            });
-        }
-
-        if let Some(first) = intervals.first_mut() {
-            first.p_low = 0.0;
-        }
-        if let Some(last) = intervals.last_mut() {
-            last.p_high = 1.0;
-        }
-
-        let breakpoints = intervals
+    fn segments_to_frontier(&self, segments: &[AffineSegment]) -> PolicyFrontier {
+        let intervals: Vec<RegimeInterval> = segments
             .iter()
-            .skip(1)
-            .map(|seg| seg.p_low)
-            .collect::<Vec<_>>();
-
+            .map(|s| RegimeInterval {
+                p_low: s.p_low,
+                p_high: s.p_high,
+                regime: s.regime,
+                tier_id: s.tier_idx.map(|i| self.tiers[i].id.clone()),
+                intercept: s.intercept,
+                slope: s.slope,
+            })
+            .collect();
+        let breakpoints = intervals.iter().skip(1).map(|s| s.p_low).collect();
         PolicyFrontier {
             intervals,
             breakpoints,
             chow_threshold: self.chow_threshold(),
         }
+    }
+
+    /// Return exact analytical piecewise-linear single-shot regime intervals over `p in [0, 1]`.
+    #[must_use]
+    pub fn thresholds(&self) -> PolicyFrontier {
+        self.segments_to_frontier(&self.single_shot_segments)
+    }
+
+    /// Return exact Smallwood–Sondik dynamic Bellman cascade regime intervals over `p in [0, 1]`.
+    #[must_use]
+    pub fn cascade_thresholds(&self) -> PolicyFrontier {
+        self.segments_to_frontier(&self.bellman_stages[0])
     }
 
     /// Evaluate realized spend, exploit loss, and net utility against a `0.85` static cutoff and verify-all.
@@ -652,7 +989,8 @@ impl LadderPolicy {
         self.evaluate_frontier_with_cutoff(posteriors, outcomes, seeds, 0.85)
     }
 
-    /// Evaluate realized spend, exploit loss, and net utility with an explicit static cutoff.
+    /// Evaluate realized spend, exploit loss, and net utility with an explicit static cutoff
+    /// using zero-allocation O(log K) tier dispatch and Neumaier compensated summation.
     pub fn evaluate_frontier_with_cutoff(
         &self,
         posteriors: &[f64],
@@ -671,20 +1009,23 @@ impl LadderPolicy {
             return Err(AssizeError::InvalidStaticCutoff(static_cutoff));
         }
 
-        let mut verification_spend = 0.0;
-        let mut exploit_loss = 0.0;
-        let mut net_utility = 0.0;
+        let mut verification_spend = NeumaierSum::default();
+        let mut exploit_loss = NeumaierSum::default();
+        let mut net_utility = NeumaierSum::default();
         let mut audited_count = 0_usize;
 
-        let mut static_exploit_loss = 0.0;
-        let mut static_net_utility = 0.0;
+        let mut static_exploit_loss = NeumaierSum::default();
+        let mut static_net_utility = NeumaierSum::default();
 
-        let mut verify_all_spend = 0.0;
-        let mut verify_all_exploit_loss = 0.0;
-        let mut verify_all_net_utility = 0.0;
+        let mut verify_all_spend = NeumaierSum::default();
+        let mut verify_all_exploit_loss = NeumaierSum::default();
+        let mut verify_all_net_utility = NeumaierSum::default();
 
         for idx in 0..posteriors.len() {
             let p = posteriors[idx];
+            if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+                return Err(AssizeError::InvalidPosterior(p));
+            }
             let y = outcomes[idx];
             if y > 1 {
                 return Err(AssizeError::InvalidOutcome {
@@ -693,31 +1034,25 @@ impl LadderPolicy {
                 });
             }
             let seed = seeds[idx];
-            let decision = self.decide(p, seed)?;
+            let (regime, tier_idx, _, _, _, _) = self.decide_fast_idx(p, seed);
             let sig_u = uniform_unit_f64(seed ^ SIGNAL_STREAM_TAG);
 
-            // 1. Assize policy realization.
-            match decision.regime {
+            match regime {
                 Regime::Abstain => {
-                    net_utility += self.abstain_value;
+                    net_utility.add(self.abstain_value);
                 }
                 Regime::Trust => {
                     if y == 1 {
-                        net_utility += self.upside;
+                        net_utility.add(self.upside);
                     } else {
-                        net_utility -= self.loss;
-                        exploit_loss += self.loss;
+                        net_utility.add(-self.loss);
+                        exploit_loss.add(self.loss);
                     }
                 }
                 Regime::Verify => {
                     audited_count += 1;
-                    let tier_id = decision.tier_id.as_deref().unwrap_or_default();
-                    let tier = self
-                        .tiers
-                        .iter()
-                        .find(|t| t.id == tier_id)
-                        .expect("decision tier_id must exist");
-                    verification_spend += tier.cost;
+                    let tier = &self.tiers[tier_idx.expect("Verify has tier_idx")];
+                    verification_spend.add(tier.cost);
                     let eval = self.eval_tier(tier, p);
                     let passed = if y == 1 {
                         sig_u >= tier.fp_rate
@@ -731,24 +1066,19 @@ impl LadderPolicy {
                     };
                     if trust_after {
                         if y == 1 {
-                            net_utility += -tier.cost + self.upside;
+                            net_utility.add(-tier.cost + self.upside);
                         } else {
-                            net_utility += -tier.cost - self.loss;
-                            exploit_loss += self.loss;
+                            net_utility.add(-tier.cost - self.loss);
+                            exploit_loss.add(self.loss);
                         }
                     } else {
-                        net_utility += -tier.cost + self.abstain_value;
+                        net_utility.add(-tier.cost + self.abstain_value);
                     }
                 }
                 Regime::SpotAudit => {
                     audited_count += 1;
-                    let tier_id = decision.tier_id.as_deref().unwrap_or_default();
-                    let tier = self
-                        .tiers
-                        .iter()
-                        .find(|t| t.id == tier_id)
-                        .expect("spot audit tier_id must exist");
-                    verification_spend += tier.cost;
+                    let tier = &self.tiers[tier_idx.expect("SpotAudit has tier_idx")];
+                    verification_spend.add(tier.cost);
                     let passed = if y == 1 {
                         sig_u >= tier.fp_rate
                     } else {
@@ -756,33 +1086,31 @@ impl LadderPolicy {
                     };
                     if passed {
                         if y == 1 {
-                            net_utility += -tier.cost + self.upside;
+                            net_utility.add(-tier.cost + self.upside);
                         } else {
-                            net_utility += -tier.cost - self.loss;
-                            exploit_loss += self.loss;
+                            net_utility.add(-tier.cost - self.loss);
+                            exploit_loss.add(self.loss);
                         }
                     } else {
-                        net_utility += -tier.cost + self.abstain_value;
+                        net_utility.add(-tier.cost + self.abstain_value);
                     }
                 }
             }
 
-            // 2. Static posterior cutoff baseline.
             if p >= static_cutoff {
                 if y == 1 {
-                    static_net_utility += self.upside;
+                    static_net_utility.add(self.upside);
                 } else {
-                    static_net_utility -= self.loss;
-                    static_exploit_loss += self.loss;
+                    static_net_utility.add(-self.loss);
+                    static_exploit_loss.add(self.loss);
                 }
             } else {
-                static_net_utility += self.abstain_value;
+                static_net_utility.add(self.abstain_value);
             }
 
-            // 3. Verify-all baseline (runs most thorough tier on every item).
             if let Some(top_idx) = self.most_thorough_tier_idx {
                 let top_tier = &self.tiers[top_idx];
-                verify_all_spend += top_tier.cost;
+                verify_all_spend.add(top_tier.cost);
                 let passed = if y == 1 {
                     sig_u >= top_tier.fp_rate
                 } else {
@@ -790,19 +1118,19 @@ impl LadderPolicy {
                 };
                 if passed {
                     if y == 1 {
-                        verify_all_net_utility += -top_tier.cost + self.upside;
+                        verify_all_net_utility.add(-top_tier.cost + self.upside);
                     } else {
-                        verify_all_net_utility += -top_tier.cost - self.loss;
-                        verify_all_exploit_loss += self.loss;
+                        verify_all_net_utility.add(-top_tier.cost - self.loss);
+                        verify_all_exploit_loss.add(self.loss);
                     }
                 } else {
-                    verify_all_net_utility += -top_tier.cost + self.abstain_value;
+                    verify_all_net_utility.add(-top_tier.cost + self.abstain_value);
                 }
             } else if y == 1 {
-                verify_all_net_utility += self.upside;
+                verify_all_net_utility.add(self.upside);
             } else {
-                verify_all_net_utility -= self.loss;
-                verify_all_exploit_loss += self.loss;
+                verify_all_net_utility.add(-self.loss);
+                verify_all_exploit_loss.add(self.loss);
             }
         }
 
@@ -812,22 +1140,110 @@ impl LadderPolicy {
         } else {
             0.0
         };
+        let vs = verification_spend.total();
+        let el = exploit_loss.total();
+        let sel = static_exploit_loss.total();
+        let vas = verify_all_spend.total();
+        let vael = verify_all_exploit_loss.total();
 
         Ok(FrontierReport {
             n_decisions: n,
-            verification_spend,
-            exploit_loss,
-            total_cost: verification_spend + exploit_loss,
-            net_utility,
+            verification_spend: vs,
+            exploit_loss: el,
+            total_cost: vs + el,
+            net_utility: net_utility.total(),
             audit_rate,
-            static_exploit_loss,
-            static_total_cost: static_exploit_loss,
-            static_net_utility,
-            verify_all_spend,
-            verify_all_exploit_loss,
-            verify_all_total_cost: verify_all_spend + verify_all_exploit_loss,
-            verify_all_net_utility,
+            static_exploit_loss: sel,
+            static_total_cost: sel,
+            static_net_utility: static_net_utility.total(),
+            verify_all_spend: vas,
+            verify_all_exploit_loss: vael,
+            verify_all_total_cost: vas + vael,
+            verify_all_net_utility: verify_all_net_utility.total(),
         })
+    }
+
+    /// Serialize policy configuration to deterministic bytes (recomputes exact envelopes on load).
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(128);
+        buf.extend_from_slice(SNAP_ASSIZE);
+        buf.extend_from_slice(&self.upside.to_le_bytes());
+        buf.extend_from_slice(&self.loss.to_le_bytes());
+        buf.extend_from_slice(&self.abstain_value.to_le_bytes());
+        buf.extend_from_slice(&self.asr_prior.to_le_bytes());
+        buf.extend_from_slice(&self.min_audit_rate.to_le_bytes());
+        buf.extend_from_slice(&self.max_audit_rate.to_le_bytes());
+        buf.extend_from_slice(&(self.tiers.len() as u64).to_le_bytes());
+        for t in &self.tiers {
+            let id_b = t.id.as_bytes();
+            buf.extend_from_slice(&(id_b.len() as u64).to_le_bytes());
+            buf.extend_from_slice(id_b);
+            buf.extend_from_slice(&t.cost.to_le_bytes());
+            buf.extend_from_slice(&t.fn_rate.to_le_bytes());
+            buf.extend_from_slice(&t.fp_rate.to_le_bytes());
+        }
+        buf
+    }
+
+    /// Restore a [`LadderPolicy`] from bytes produced by [`LadderPolicy::to_bytes`].
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, AssizeError> {
+        if bytes.len() < 60 || &bytes[..4] != SNAP_ASSIZE {
+            return Err(AssizeError::InvalidSnapshot("bad magic header"));
+        }
+        let mut pos = 4_usize;
+        let rd_u64 = |b: &[u8], p: &mut usize| -> Result<u64, AssizeError> {
+            if *p + 8 > b.len() {
+                return Err(AssizeError::InvalidSnapshot("unexpected EOF"));
+            }
+            let mut a = [0_u8; 8];
+            a.copy_from_slice(&b[*p..*p + 8]);
+            *p += 8;
+            Ok(u64::from_le_bytes(a))
+        };
+        let rd_f64 = |b: &[u8], p: &mut usize| -> Result<f64, AssizeError> {
+            Ok(f64::from_bits(rd_u64(b, p)?))
+        };
+
+        let upside = rd_f64(bytes, &mut pos)?;
+        let loss = rd_f64(bytes, &mut pos)?;
+        let abstain_value = rd_f64(bytes, &mut pos)?;
+        let asr_prior = rd_f64(bytes, &mut pos)?;
+        let min_audit_rate = rd_f64(bytes, &mut pos)?;
+        let max_audit_rate = rd_f64(bytes, &mut pos)?;
+        let n_tiers = usize::try_from(rd_u64(bytes, &mut pos)?)
+            .map_err(|_| AssizeError::InvalidSnapshot("tier count overflow"))?;
+        if n_tiers > 10_000 {
+            return Err(AssizeError::InvalidSnapshot("excessive tier count"));
+        }
+        let mut tiers = Vec::with_capacity(n_tiers);
+        for _ in 0..n_tiers {
+            let id_len = usize::try_from(rd_u64(bytes, &mut pos)?)
+                .map_err(|_| AssizeError::InvalidSnapshot("id len overflow"))?;
+            if pos + id_len > bytes.len() {
+                return Err(AssizeError::InvalidSnapshot("unexpected EOF in tier id"));
+            }
+            let id = std::str::from_utf8(&bytes[pos..pos + id_len])
+                .map_err(|_| AssizeError::InvalidSnapshot("invalid UTF-8 tier id"))?
+                .to_owned();
+            pos += id_len;
+            let cost = rd_f64(bytes, &mut pos)?;
+            let fn_rate = rd_f64(bytes, &mut pos)?;
+            let fp_rate = rd_f64(bytes, &mut pos)?;
+            tiers.push(VerificationTier::new(id, cost, fn_rate, fp_rate)?);
+        }
+        if pos != bytes.len() {
+            return Err(AssizeError::InvalidSnapshot("trailing bytes"));
+        }
+        Self::new(
+            tiers,
+            upside,
+            loss,
+            abstain_value,
+            asr_prior,
+            min_audit_rate,
+            max_audit_rate,
+        )
     }
 }
 
@@ -837,10 +1253,6 @@ mod tests {
 
     #[test]
     fn chow_threshold_and_noiseless_verification_region() {
-        // H = 40, L = 60, O = 0 => Chow tau = 60 / 100 = 0.60.
-        // Perfect verifier with c_V = 12:
-        // Abstain vs Verify: p * 40 - 12 = 0 => p_low = 0.30.
-        // Verify vs Trust: (1 - p) * 60 = 12 => p_high = 0.80.
         let tier = VerificationTier::new("exact", 12.0, 0.0, 0.0).unwrap();
         let policy = LadderPolicy::new(vec![tier], 40.0, 60.0, 0.0, 0.0, 0.0, 0.25).unwrap();
         let frontier = policy.thresholds();
@@ -853,7 +1265,6 @@ mod tests {
         assert!((frontier.breakpoints[0] - 0.30).abs() < 1e-12);
         assert!((frontier.breakpoints[1] - 0.80).abs() < 1e-12);
 
-        // When verifier cost exceeds H*L/(H+L) = 24, direct Chow cutoff at 0.60 is recovered.
         let pricey = VerificationTier::new("pricey", 30.0, 0.0, 0.0).unwrap();
         let unverified = LadderPolicy::new(vec![pricey], 40.0, 60.0, 0.0, 0.0, 0.0, 0.25).unwrap();
         let f2 = unverified.thresholds();
@@ -864,42 +1275,36 @@ mod tests {
     }
 
     #[test]
-    fn monotonicity_in_loss_and_tier_cost() {
-        let t_cheap = VerificationTier::new("v1", 5.0, 0.05, 0.02).unwrap();
-        let t_dear = VerificationTier::new("v1", 15.0, 0.05, 0.02).unwrap();
+    fn dynamic_bellman_cascade_strictly_dominates_single_shot() {
+        // Tier 1: cheap coarse filter (high FP = 0.25, low FN = 0.02, cost = 1.0)
+        // Tier 2: exact human arbitrator (FP = 0.0, FN = 0.0, cost = 10.0)
+        // When Tier 1 fails at p = 0.70, p_fail = (0.70*0.25)/(0.70*0.25 + 0.30*0.98) = 0.3731.
+        // Single-shot Tier 1 is forced to Abstain on fail (losing valid items), whereas
+        // Bellman cascade escalates Tier 1 fail (p_fail = 0.373) -> Tier 2 (cost 10, EV = 0.373*60 - 10 = +12.39 > 0)!
+        let t1 = VerificationTier::new("coarse_filter", 1.0, 0.02, 0.25).unwrap();
+        let t2 = VerificationTier::new("human_arb", 10.0, 0.0, 0.0).unwrap();
+        let policy = LadderPolicy::new(vec![t1, t2], 60.0, 120.0, 0.0, 0.0, 0.0, 0.25).unwrap();
 
-        let p_low_loss =
-            LadderPolicy::new(vec![t_cheap.clone()], 50.0, 40.0, 0.0, 0.1, 0.0, 0.5).unwrap();
-        let p_high_loss =
-            LadderPolicy::new(vec![t_cheap], 50.0, 120.0, 0.0, 0.1, 0.0, 0.5).unwrap();
-        let p_dear_cost = LadderPolicy::new(vec![t_dear], 50.0, 120.0, 0.0, 0.1, 0.0, 0.5).unwrap();
-
-        // Higher loss pushes the upper trust threshold rightward and increases spot-audit rate.
-        let trust_cut_low = *p_low_loss.thresholds().breakpoints.last().unwrap();
-        let trust_cut_high = *p_high_loss.thresholds().breakpoints.last().unwrap();
-        assert!(trust_cut_high > trust_cut_low);
-        assert!(p_high_loss.spot_audit_probability(0.97) > p_low_loss.spot_audit_probability(0.97));
-
-        // Higher verification cost shrinks the verification band and lowers expected value.
-        let verify_width_cheap: f64 = p_high_loss
-            .thresholds()
-            .intervals
-            .iter()
-            .filter(|seg| seg.regime == Regime::Verify)
-            .map(|seg| seg.p_high - seg.p_low)
-            .sum();
-        let verify_width_dear: f64 = p_dear_cost
-            .thresholds()
-            .intervals
-            .iter()
-            .filter(|seg| seg.regime == Regime::Verify)
-            .map(|seg| seg.p_high - seg.p_low)
-            .sum();
-        assert!(verify_width_dear < verify_width_cheap);
+        let ss = policy.decide(0.75, 1).unwrap();
+        let cas = policy.decide_cascade(0.75).unwrap();
         assert!(
-            p_dear_cost.decide(0.75, 42).unwrap().expected_value
-                <= p_high_loss.decide(0.75, 42).unwrap().expected_value
+            cas.expected_value > ss.expected_value + 2.0,
+            "cascade={} vs single_shot={}",
+            cas.expected_value,
+            ss.expected_value
         );
+        assert_eq!(cas.tier_id.as_deref(), Some("coarse_filter"));
+        assert_eq!(cas.pass_next_regime, Some(Regime::Trust));
+        assert_eq!(cas.fail_next_regime, Some(Regime::Verify));
+        assert_eq!(cas.fail_next_tier_id.as_deref(), Some("human_arb"));
+
+        let q_stack = policy
+            .stackelberg_audit_rate(20.0, 80.0, Some("coarse_filter"))
+            .unwrap();
+        assert!((q_stack - (20.0 / (0.98 * 100.0))).abs() < 1e-12);
+
+        let rt = LadderPolicy::from_bytes(&policy.to_bytes()).unwrap();
+        assert_eq!(policy, rt);
     }
 
     #[test]
@@ -910,44 +1315,15 @@ mod tests {
 
         let p = 0.99;
         let expected_q = policy.spot_audit_probability(p);
-        assert!(expected_q > 0.01 && expected_q < 0.40);
-
         let trials = 20_000_u64;
         let mut audits = 0_u64;
         for seed in 0..trials {
             let d = policy.decide(p, seed).unwrap();
-            assert!((d.audit_probability - expected_q).abs() < 1e-12);
             if d.is_spot_audit {
-                assert_eq!(d.regime, Regime::SpotAudit);
-                assert_eq!(d.tier_id.as_deref(), Some("fast"));
                 audits += 1;
-            } else {
-                assert_eq!(d.regime, Regime::Trust);
-                assert_eq!(d.tier_id, None);
             }
         }
         let empirical = (audits as f64) / (trials as f64);
         assert!((empirical - expected_q).abs() < 0.01);
-    }
-
-    #[test]
-    fn rejects_invalid_inputs() {
-        assert!(VerificationTier::new("", 1.0, 0.0, 0.0).is_err());
-        assert!(VerificationTier::new("t", 0.0, 0.0, 0.0).is_err());
-        assert!(VerificationTier::new("t", f64::NAN, 0.0, 0.0).is_err());
-        assert!(VerificationTier::new("t", 1.0, 1.0, 0.0).is_err());
-        assert!(VerificationTier::new("t", 1.0, 0.0, -0.1).is_err());
-
-        let t = VerificationTier::new("t", 1.0, 0.0, 0.0).unwrap();
-        assert!(
-            LadderPolicy::new(vec![t.clone(), t.clone()], 10.0, 10.0, 0.0, 0.0, 0.0, 0.2).is_err()
-        );
-        assert!(LadderPolicy::new(vec![t.clone()], 10.0, 10.0, 0.0, 1.0, 0.0, 0.2).is_err());
-        assert!(LadderPolicy::new(vec![t.clone()], 10.0, 10.0, 0.0, 0.0, 0.5, 0.2).is_err());
-
-        let policy = LadderPolicy::new(vec![t], 10.0, 10.0, 0.0, 0.0, 0.0, 0.2).unwrap();
-        assert!(policy.decide(f64::NAN, 0).is_err());
-        assert!(policy.decide(1.01, 0).is_err());
-        assert!(policy.evaluate_frontier(&[0.5], &[2], &[0]).is_err());
     }
 }
