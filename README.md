@@ -158,7 +158,7 @@ Reproduce locally with `./.venv/bin/python benchmarks/bench_cost_frontier.py`:
 ```text
 assize Cost-Frontier Benchmark (N = 10,000, 11% adversarial failure tail)
 Frontier regimes : abstain:[0.000,0.213], verify(human_review):[0.213,0.610], verify(llm_judge):[0.610,0.940], verify(det_check):[0.940,0.992], trust:[0.992,1.000]
-Runtime          : 23.38 ms
+Runtime          : 2.27 ms
 ------------------------------------------------------------------------------
 Policy                  Verif Spend   Exploit Loss     Total Cost    Net Utility
 ------------------------------------------------------------------------------

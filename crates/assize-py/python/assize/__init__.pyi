@@ -1,16 +1,26 @@
 from collections.abc import Sequence
-from typing import Literal
+from typing import Literal, final
 
-RegimeName = Literal["abstain", "verify", "spot_audit", "trust"]
+__all__ = [
+    "Decision",
+    "FrontierReport",
+    "LadderPolicy",
+    "PolicyFrontier",
+    "RegimeInterval",
+    "VerificationTier",
+]
 
+_RegimeName = Literal["abstain", "verify", "spot_audit", "trust"]
+
+@final
 class VerificationTier:
-    def __init__(
-        self,
+    def __new__(
+        cls,
         id: str,
         cost: float,
         fn_rate: float = 0.0,
         fp_rate: float = 0.0,
-    ) -> None: ...
+    ) -> VerificationTier: ...
     @property
     def id(self) -> str: ...
     @property
@@ -19,10 +29,12 @@ class VerificationTier:
     def fn_rate(self) -> float: ...
     @property
     def fp_rate(self) -> float: ...
+    def __repr__(self) -> str: ...
 
+@final
 class Decision:
     @property
-    def regime(self) -> RegimeName: ...
+    def regime(self) -> _RegimeName: ...
     @property
     def tier_id(self) -> str | None: ...
     @property
@@ -33,21 +45,25 @@ class Decision:
     def expected_value(self) -> float: ...
     @property
     def expected_residual_loss(self) -> float: ...
+    def __repr__(self) -> str: ...
 
+@final
 class RegimeInterval:
     @property
     def p_low(self) -> float: ...
     @property
     def p_high(self) -> float: ...
     @property
-    def regime(self) -> RegimeName: ...
+    def regime(self) -> _RegimeName: ...
     @property
     def tier_id(self) -> str | None: ...
     @property
     def intercept(self) -> float: ...
     @property
     def slope(self) -> float: ...
+    def __repr__(self) -> str: ...
 
+@final
 class PolicyFrontier:
     @property
     def intervals(self) -> list[RegimeInterval]: ...
@@ -55,7 +71,9 @@ class PolicyFrontier:
     def breakpoints(self) -> list[float]: ...
     @property
     def chow_threshold(self) -> float: ...
+    def __repr__(self) -> str: ...
 
+@final
 class FrontierReport:
     @property
     def n_decisions(self) -> int: ...
@@ -83,10 +101,12 @@ class FrontierReport:
     def verify_all_total_cost(self) -> float: ...
     @property
     def verify_all_net_utility(self) -> float: ...
+    def __repr__(self) -> str: ...
 
+@final
 class LadderPolicy:
-    def __init__(
-        self,
+    def __new__(
+        cls,
         tiers: Sequence[VerificationTier],
         upside: float,
         loss: float,
@@ -94,7 +114,7 @@ class LadderPolicy:
         asr_prior: float = 0.0,
         min_audit_rate: float = 0.0,
         max_audit_rate: float = 0.25,
-    ) -> None: ...
+    ) -> LadderPolicy: ...
     @property
     def tiers(self) -> list[VerificationTier]: ...
     @property

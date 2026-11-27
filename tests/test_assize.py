@@ -198,6 +198,24 @@ def test_policy_and_decide_validation_raises_value_error() -> None:
         policy.evaluate_frontier([0.5], [2], [0])
 
 
+def test_boundary_posteriors_max_u64_seed_and_outside_option() -> None:
+    # Empty ladder falls back to exact Chow threshold (L + O) / (H + L)
+    empty_policy = LadderPolicy([], upside=60.0, loss=40.0, abstain_value=10.0)
+    assert math.isclose(empty_policy.chow_threshold, 0.50, rel_tol=0.0, abs_tol=1e-12)
+    assert empty_policy.decide(0.0, 0).regime == "abstain"
+    assert empty_policy.decide(1.0, (1 << 64) - 1).regime == "trust"
+
+    t = VerificationTier("v1", cost=2.0, fn_rate=0.05, fp_rate=0.02)
+    pol = LadderPolicy([t], upside=50.0, loss=100.0, asr_prior=0.15)
+    d_zero = pol.decide(0.0, (1 << 64) - 1)
+    d_one = pol.decide(1.0, (1 << 64) - 1)
+    assert d_zero.regime == "abstain"
+    assert d_one.regime == "trust"
+    assert d_one.audit_probability == 0.0
+    assert "Decision(" in repr(d_one)
+    assert "VerificationTier(" in repr(t)
+
+
 def test_public_exports() -> None:
     assert set(assize.__all__) == {
         "Decision",

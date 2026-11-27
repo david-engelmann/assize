@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+description = "Python bindings for assize costly state verification ladder"
 publish = false
 
 [lib]

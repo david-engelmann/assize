@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Costly state verification ladder and randomized spot-audit scheduler"
 readme = "../../README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
+license = { file = "../../LICENSE" }
 authors = [{ name = "David Engelmann" }]
 keywords = ["verification", "auditing", "agent-economics", "bayesian", "guardrails"]
 classifiers = [
