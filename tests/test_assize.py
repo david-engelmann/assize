@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+import math
+import pytest
+
+import assize
+from assize import LadderPolicy, VerificationTier
+
+
+def test_chow_threshold_and_perfect_verifier_boundaries() -> None:
+    upside = 40.0
+    loss = 60.0
+    tau = loss / (upside + loss)  # 0.60
+
+    # With a prohibitively expensive verifier, direct Chow cutoff at tau = L/(H+L) applies.
+    expensive = VerificationTier("expensive", cost=30.0, fn_rate=0.0, fp_rate=0.0)
+    direct_policy = LadderPolicy([expensive], upside=upside, loss=loss, abstain_value=0.0)
+    frontier_direct = direct_policy.thresholds()
+
+    assert math.isclose(frontier_direct.chow_threshold, tau, rel_tol=0.0, abs_tol=1e-12)
+    assert len(frontier_direct.intervals) == 2
+    assert math.isclose(frontier_direct.breakpoints[0], tau, rel_tol=0.0, abs_tol=1e-12)
+    assert direct_policy.decide(tau - 1e-5, 0).regime == "abstain"
+    assert direct_policy.decide(tau + 1e-5, 0).regime == "trust"
+
+    # With noiseless verifier of cost c_V = 12 (< H*L/(H+L) = 24):
+    # Verify beats Trust iff (1 - p) * L > c_V  <=>  p < 1 - 12/60 = 0.80
+    # Verify beats Abstain iff p * H > c_V      <=>  p > 12/40 = 0.30
+    c_v = 12.0
+    exact = VerificationTier("exact", cost=c_v, fn_rate=0.0, fp_rate=0.0)
+    policy = LadderPolicy([exact], upside=upside, loss=loss, abstain_value=0.0)
+    frontier = policy.thresholds()
+
+    assert [seg.regime for seg in frontier.intervals] == ["abstain", "verify", "trust"]
+    assert math.isclose(frontier.breakpoints[0], c_v / upside, rel_tol=0.0, abs_tol=1e-12)
+    assert math.isclose(frontier.breakpoints[1], 1.0 - c_v / loss, rel_tol=0.0, abs_tol=1e-12)
+
+    # Check exact condition (1 - p) * L > c_V around upper boundary p = 0.80
+    assert policy.decide(0.799, 7).regime == "verify"
+    assert policy.decide(0.801, 7).regime == "trust"
+    # At exact equality (1 - p) * L == c_V, strict inequality fails so Trust is preferred
+    assert policy.decide(0.80, 7).regime == "trust"
+
+
+def test_multi_tier_ladder_ordering_and_parity() -> None:
+    tiers = [
+        VerificationTier("lint", cost=1.0, fn_rate=0.30, fp_rate=0.05),
+        VerificationTier("judge", cost=4.0, fn_rate=0.08, fp_rate=0.02),
+        VerificationTier("human", cost=15.0, fn_rate=0.01, fp_rate=0.005),
+    ]
+    policy = LadderPolicy(tiers, upside=50.0, loss=150.0, abstain_value=0.0)
+    frontier = policy.thresholds()
+
+    assert frontier.intervals[0].p_low == 0.0
+    assert frontier.intervals[-1].p_high == 1.0
+    for seg in frontier.intervals:
+        mid = 0.5 * (seg.p_low + seg.p_high)
+        dec = policy.decide(mid, 123)
+        assert dec.regime == seg.regime
+        assert dec.tier_id == seg.tier_id
+        expected_line_val = seg.intercept + seg.slope * mid
+        assert math.isclose(dec.expected_value, expected_line_val, rel_tol=1e-11, abs_tol=1e-11)
+
+
+def test_monotonicity_in_loss_and_verification_cost() -> None:
+    base_tier = VerificationTier("audit", cost=5.0, fn_rate=0.05, fp_rate=0.02)
+    expensive_tier = VerificationTier("audit", cost=14.0, fn_rate=0.05, fp_rate=0.02)
+
+    low_loss = LadderPolicy([base_tier], upside=50.0, loss=40.0, asr_prior=0.10, max_audit_rate=0.5)
+    high_loss = LadderPolicy([base_tier], upside=50.0, loss=160.0, asr_prior=0.10, max_audit_rate=0.5)
+    high_cost = LadderPolicy([expensive_tier], upside=50.0, loss=160.0, asr_prior=0.10, max_audit_rate=0.5)
+
+    # Increasing L increases Chow threshold, pushes Trust boundary higher, and raises spot-audit probability.
+    assert high_loss.chow_threshold > low_loss.chow_threshold
+    assert high_loss.thresholds().breakpoints[-1] > low_loss.thresholds().breakpoints[-1]
+    assert high_loss.decide(0.98, 0).audit_probability > low_loss.decide(0.98, 0).audit_probability
+
+    # Increasing c_k shrinks total verification interval width and lowers expected utility in Verify regime.
+    width_base = sum(
+        s.p_high - s.p_low for s in high_loss.thresholds().intervals if s.regime == "verify"
+    )
+    width_expensive = sum(
+        s.p_high - s.p_low for s in high_cost.thresholds().intervals if s.regime == "verify"
+    )
+    assert width_expensive < width_base
+    assert high_cost.decide(0.75, 0).expected_value < high_loss.decide(0.75, 0).expected_value
+
+    # Spot-audit probability decreases when cheapest tier cost increases.
+    assert high_cost.decide(0.98, 0).audit_probability < high_loss.decide(0.98, 0).audit_probability
+
+
+def test_spot_audit_convergence_and_determinism() -> None:
+    tiers = [
+        VerificationTier("cheap", cost=2.0, fn_rate=0.12, fp_rate=0.02),
+        VerificationTier("deep", cost=20.0, fn_rate=0.01, fp_rate=0.01),
+    ]
+    rho = 0.40
+    loss = 250.0
+    p = 0.992
+    policy = LadderPolicy(
+        tiers,
+        upside=60.0,
+        loss=loss,
+        abstain_value=0.0,
+        asr_prior=rho,
+        min_audit_rate=0.02,
+        max_audit_rate=0.50,
+    )
+
+    # Exact closed-form q*(p, rho) uses cheapest tier c_{k*} = 2.0
+    adv = rho * (1.0 - p) * loss
+    expected_q = max(0.02, min(0.50, adv / (2.0 + adv)))
+
+    n_trials = 25_000
+    spot_count = 0
+    for seed in range(n_trials):
+        d1 = policy.decide(p, seed)
+        d2 = policy.decide(p, seed)
+        # Strict determinism
+        assert d1.regime == d2.regime
+        assert d1.is_spot_audit == d2.is_spot_audit
+        assert math.isclose(d1.audit_probability, expected_q, rel_tol=0.0, abs_tol=1e-12)
+        if d1.is_spot_audit:
+            assert d1.regime == "spot_audit"
+            assert d1.tier_id == "cheap"
+            spot_count += 1
+        else:
+            assert d1.regime == "trust"
+            assert d1.tier_id is None
+
+    empirical_rate = spot_count / n_trials
+    assert abs(empirical_rate - expected_q) < 0.008
+
+
+def test_evaluate_frontier_invariants() -> None:
+    tiers = [
+        VerificationTier("rule", cost=1.0, fn_rate=0.25, fp_rate=0.02),
+        VerificationTier("judge", cost=5.0, fn_rate=0.05, fp_rate=0.01),
+    ]
+    policy = LadderPolicy(tiers, upside=30.0, loss=150.0, asr_prior=0.10)
+    posteriors = [0.05, 0.45, 0.78, 0.92, 0.99] * 40
+    outcomes = [0, 0, 1, 1, 1] * 40
+    seeds = list(range(len(posteriors)))
+
+    report = policy.evaluate_frontier(posteriors, outcomes, seeds)
+    assert report.n_decisions == 200
+    assert math.isclose(report.total_cost, report.verification_spend + report.exploit_loss)
+    assert math.isclose(report.static_total_cost, report.static_exploit_loss)
+    assert math.isclose(
+        report.verify_all_total_cost, report.verify_all_spend + report.verify_all_exploit_loss
+    )
+    assert 0.0 <= report.audit_rate <= 1.0
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"id": "", "cost": 1.0},
+        {"id": "t", "cost": 0.0},
+        {"id": "t", "cost": -2.0},
+        {"id": "t", "cost": float("nan")},
+        {"id": "t", "cost": float("inf")},
+        {"id": "t", "cost": 1.0, "fn_rate": -0.01},
+        {"id": "t", "cost": 1.0, "fn_rate": 1.0},
+        {"id": "t", "cost": 1.0, "fp_rate": 1.0},
+        {"id": "t", "cost": 1.0, "fp_rate": float("nan")},
+    ],
+)
+def test_tier_validation_raises_value_error(kwargs: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        VerificationTier(**kwargs)  # type: ignore[arg-type]
+
+
+def test_policy_and_decide_validation_raises_value_error() -> None:
+    t = VerificationTier("t1", cost=1.0)
+    with pytest.raises(ValueError):
+        LadderPolicy([t, t], upside=10.0, loss=10.0)
+    with pytest.raises(ValueError):
+        LadderPolicy([t], upside=0.0, loss=10.0)
+    with pytest.raises(ValueError):
+        LadderPolicy([t], upside=10.0, loss=-5.0)
+    with pytest.raises(ValueError):
+        LadderPolicy([t], upside=10.0, loss=10.0, abstain_value=float("inf"))
+    with pytest.raises(ValueError):
+        LadderPolicy([t], upside=10.0, loss=10.0, asr_prior=1.0)
+    with pytest.raises(ValueError):
+        LadderPolicy([t], upside=10.0, loss=10.0, min_audit_rate=0.4, max_audit_rate=0.2)
+
+    policy = LadderPolicy([t], upside=10.0, loss=10.0)
+    for bad_p in [-0.01, 1.01, float("nan"), float("inf")]:
+        with pytest.raises(ValueError):
+            policy.decide(bad_p, 0)
+    with pytest.raises(ValueError):
+        policy.decide(0.5, -1)
+    with pytest.raises(ValueError):
+        policy.evaluate_frontier([0.5, 0.6], [1], [0, 1])
+    with pytest.raises(ValueError):
+        policy.evaluate_frontier([0.5], [2], [0])
+
+
+def test_public_exports() -> None:
+    assert set(assize.__all__) == {
+        "Decision",
+        "FrontierReport",
+        "LadderPolicy",
+        "PolicyFrontier",
+        "RegimeInterval",
+        "VerificationTier",
+    }

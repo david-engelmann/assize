@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["crates/assize", "crates/assize-py"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["David Engelmann"]
+repository = "https://github.com/david-engelmann/assize"

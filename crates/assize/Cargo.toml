@@ -1,0 +1,15 @@
+[package]
+name = "assize"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Costly state verification ladder and randomized spot-audit scheduler"
+readme = "../../README.md"
+keywords = ["verification", "auditing", "economics", "bayesian", "decision-theory"]
+categories = ["algorithms", "mathematics", "science"]
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
