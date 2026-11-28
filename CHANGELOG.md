@@ -5,6 +5,11 @@ All notable changes to `assize` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-11-28
+
+### Added
+- Reviewer-capacity Lagrangian dual shadow pricing (`LadderPolicy::expected_tier_rates`, `LadderPolicy::with_capacity_shadow_prices`) computing minimal non-negative shadow surcharges $c_k^{\text{eff}} = c_k + \mu_k$ so human and frontier-LLM audit queues respect finite throughput caps $R_{\max, k}$.
+
 ## [0.2.0] - 2026-11-27
 
 ### Added

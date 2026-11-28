@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal, final
 
 __all__ = [
@@ -172,6 +172,12 @@ class LadderPolicy:
     ) -> float: ...
     def thresholds(self) -> PolicyFrontier: ...
     def cascade_thresholds(self) -> PolicyFrontier: ...
+    def expected_tier_rates(self, posteriors: Sequence[float]) -> dict[str, float]: ...
+    def with_capacity_shadow_prices(
+        self,
+        posteriors: Sequence[float],
+        max_tier_rates: Mapping[str, float],
+    ) -> tuple[LadderPolicy, dict[str, float]]: ...
     def evaluate_frontier(
         self,
         posteriors: Sequence[float],

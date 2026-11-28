@@ -27,7 +27,7 @@
 //! assert!(cascade.expected_value >= decision.expected_value - 1e-12);
 //! ```
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -70,6 +70,16 @@ pub enum AssizeError {
     InvalidOutcome { index: usize, value: u8 },
     #[error("invalid Stackelberg parameters: {0}")]
     InvalidStackelbergParams(&'static str),
+    #[error("invalid max audit rate for tier '{id}': {value} (must be finite and in (0, 1])")]
+    InvalidCapacityRate { id: String, value: f64 },
+    #[error(
+        "infeasible capacity cap for tier '{id}': min achievable audit rate {min_rate:.6} exceeds cap {max_rate:.6}"
+    )]
+    InfeasibleCapacity {
+        id: String,
+        min_rate: f64,
+        max_rate: f64,
+    },
     #[error(
         "mismatched input slice lengths: posteriors={posteriors}, outcomes={outcomes}, seeds={seeds}"
     )]
@@ -973,6 +983,169 @@ impl LadderPolicy {
         self.segments_to_frontier(&self.single_shot_segments)
     }
 
+    /// Compute exact analytical expected routing rate per tier across `posteriors`
+    /// (combining deterministic `Verify(k)` intervals and expected `SpotAudit` probability).
+    pub fn expected_tier_rates(
+        &self,
+        posteriors: &[f64],
+    ) -> Result<BTreeMap<String, f64>, AssizeError> {
+        for &p in posteriors {
+            if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+                return Err(AssizeError::InvalidPosterior(p));
+            }
+        }
+        let mut counts = vec![0.0_f64; self.tiers.len()];
+        if !posteriors.is_empty() {
+            for &p in posteriors {
+                let seg = eval_envelope_at(&self.single_shot_segments, p);
+                match seg.regime {
+                    Regime::Verify => {
+                        if let Some(idx) = seg.tier_idx {
+                            counts[idx] += 1.0;
+                        }
+                    }
+                    Regime::Trust => {
+                        if let Some(k_star) = self.cheapest_tier_idx {
+                            counts[k_star] += self.spot_audit_probability(p);
+                        }
+                    }
+                    Regime::Abstain | Regime::SpotAudit => {}
+                }
+            }
+        }
+        let denom = (posteriors.len().max(1)) as f64;
+        let mut out = BTreeMap::new();
+        for (idx, t) in self.tiers.iter().enumerate() {
+            out.insert(t.id.clone(), counts[idx] / denom);
+        }
+        Ok(out)
+    }
+
+    /// Solve for minimal non-negative reviewer-capacity shadow surcharges `mu_k >= 0`
+    /// (`c_k^eff = c_k + mu_k`) so that every capped tier's expected routing rate across
+    /// `posteriors` respects `max_tier_rates[tier_id]`.
+    pub fn with_capacity_shadow_prices(
+        &self,
+        posteriors: &[f64],
+        max_tier_rates: &BTreeMap<String, f64>,
+    ) -> Result<(Self, BTreeMap<String, f64>), AssizeError> {
+        for &p in posteriors {
+            if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+                return Err(AssizeError::InvalidPosterior(p));
+            }
+        }
+        let mut cap_by_idx: Vec<Option<f64>> = vec![None; self.tiers.len()];
+        for (tid, &cap) in max_tier_rates {
+            let Some(idx) = self.tiers.iter().position(|t| &t.id == tid) else {
+                return Err(AssizeError::UnknownTierId(tid.clone()));
+            };
+            if !cap.is_finite() || cap <= 0.0 || cap > 1.0 {
+                return Err(AssizeError::InvalidCapacityRate {
+                    id: tid.clone(),
+                    value: cap,
+                });
+            }
+            cap_by_idx[idx] = Some(cap);
+        }
+
+        let mut surcharges = vec![0.0_f64; self.tiers.len()];
+        let build_candidate = |mus: &[f64]| -> Result<Self, AssizeError> {
+            let adj_tiers: Vec<VerificationTier> = self
+                .tiers
+                .iter()
+                .enumerate()
+                .map(|(i, t)| VerificationTier {
+                    id: t.id.clone(),
+                    cost: t.cost + mus[i],
+                    fn_rate: t.fn_rate,
+                    fp_rate: t.fp_rate,
+                })
+                .collect();
+            Self::new(
+                adj_tiers,
+                self.upside,
+                self.loss,
+                self.abstain_value,
+                self.asr_prior,
+                self.min_audit_rate,
+                self.max_audit_rate,
+            )
+        };
+
+        if !posteriors.is_empty() && cap_by_idx.iter().any(Option::is_some) {
+            for _round in 0..16 {
+                let mut max_delta = 0.0_f64;
+                for idx in 0..self.tiers.len() {
+                    let Some(cap) = cap_by_idx[idx] else {
+                        continue;
+                    };
+                    let old_mu = surcharges[idx];
+                    surcharges[idx] = 0.0;
+                    let zero_pol = build_candidate(&surcharges)?;
+                    let zero_rate = zero_pol.expected_tier_rates(posteriors)?[&self.tiers[idx].id];
+                    if zero_rate <= cap + 1e-9 {
+                        max_delta = max_delta.max(old_mu.abs());
+                        continue;
+                    }
+
+                    let hi_bound = (self.upside + self.loss) * (2.0 + 1.0 / cap) + 10.0;
+                    surcharges[idx] = hi_bound;
+                    let hi_pol = build_candidate(&surcharges)?;
+                    let hi_rate = hi_pol.expected_tier_rates(posteriors)?[&self.tiers[idx].id];
+                    if hi_rate > cap + 1e-6 {
+                        return Err(AssizeError::InfeasibleCapacity {
+                            id: self.tiers[idx].id.clone(),
+                            min_rate: hi_rate,
+                            max_rate: cap,
+                        });
+                    }
+
+                    let mut lo = 0.0_f64;
+                    let mut hi = hi_bound;
+                    for _ in 0..44 {
+                        let mid = 0.5 * (lo + hi);
+                        surcharges[idx] = mid;
+                        let cand = build_candidate(&surcharges)?;
+                        let r = cand.expected_tier_rates(posteriors)?[&self.tiers[idx].id];
+                        if r > cap {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    surcharges[idx] = hi;
+                    max_delta = max_delta.max((hi - old_mu).abs());
+                }
+                if max_delta <= 1e-9 {
+                    break;
+                }
+            }
+        }
+
+        let final_pol = build_candidate(&surcharges)?;
+        if !posteriors.is_empty() {
+            let final_rates = final_pol.expected_tier_rates(posteriors)?;
+            for (idx, maybe_cap) in cap_by_idx.iter().enumerate() {
+                if let Some(cap) = *maybe_cap {
+                    let r = final_rates[&self.tiers[idx].id];
+                    if r > cap + 1e-5 {
+                        return Err(AssizeError::InfeasibleCapacity {
+                            id: self.tiers[idx].id.clone(),
+                            min_rate: r,
+                            max_rate: cap,
+                        });
+                    }
+                }
+            }
+        }
+
+        let mut shadow_map = BTreeMap::new();
+        for (idx, t) in self.tiers.iter().enumerate() {
+            shadow_map.insert(t.id.clone(), surcharges[idx]);
+        }
+        Ok((final_pol, shadow_map))
+    }
+
     /// Return exact Smallwood–Sondik dynamic Bellman cascade regime intervals over `p in [0, 1]`.
     #[must_use]
     pub fn cascade_thresholds(&self) -> PolicyFrontier {
@@ -1272,6 +1445,25 @@ mod tests {
         assert!((f2.breakpoints[0] - 0.60).abs() < 1e-12);
         assert_eq!(unverified.decide(0.59, 1).unwrap().regime, Regime::Abstain);
         assert_eq!(unverified.decide(0.61, 1).unwrap().regime, Regime::Trust);
+    }
+
+    #[test]
+    fn capacity_shadow_prices_throttle_reviewer_queue_cleanly() {
+        let tiers = vec![
+            VerificationTier::new("lint", 0.8, 0.22, 0.02).unwrap(),
+            VerificationTier::new("human", 5.0, 0.005, 0.005).unwrap(),
+        ];
+        let pol = LadderPolicy::new(tiers, 70.0, 260.0, 0.0, 0.05, 0.0, 0.25).unwrap();
+        let posteriors: Vec<f64> = (0..200).map(|i| 0.55 + 0.44 * (i as f64) / 199.0).collect();
+        let base_rates = pol.expected_tier_rates(&posteriors).unwrap();
+        assert!(base_rates["human"] > 0.20);
+
+        let caps = BTreeMap::from([("human".to_owned(), 0.10)]);
+        let (throttled, mus) = pol.with_capacity_shadow_prices(&posteriors, &caps).unwrap();
+        assert!(mus["human"] > 0.0);
+        assert_eq!(mus["lint"], 0.0);
+        let new_rates = throttled.expected_tier_rates(&posteriors).unwrap();
+        assert!(new_rates["human"] <= 0.10 + 1e-6);
     }
 
     #[test]

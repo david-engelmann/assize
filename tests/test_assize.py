@@ -241,6 +241,21 @@ def test_boundary_posteriors_max_u64_seed_and_outside_option() -> None:
     assert "VerificationTier(" in repr(t)
 
 
+def test_capacity_shadow_prices_and_expected_rates() -> None:
+    tiers = [
+        VerificationTier("lint", cost=0.8, fn_rate=0.22, fp_rate=0.02),
+        VerificationTier("human", cost=5.0, fn_rate=0.005, fp_rate=0.005),
+    ]
+    pol = LadderPolicy(tiers, upside=70.0, loss=260.0, asr_prior=0.05)
+    posteriors = [0.55 + 0.44 * i / 199.0 for i in range(200)]
+    base_rates = pol.expected_tier_rates(posteriors)
+    assert base_rates["human"] > 0.20
+
+    throttled, mus = pol.with_capacity_shadow_prices(posteriors, {"human": 0.10})
+    assert mus["human"] > 0.0
+    assert throttled.expected_tier_rates(posteriors)["human"] <= 0.10 + 1e-6
+
+
 def test_public_exports() -> None:
     assert set(assize.__all__) == {
         "CascadeDecision",

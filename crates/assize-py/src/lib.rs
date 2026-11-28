@@ -4,6 +4,8 @@ use assize::{
     PolicyFrontier as CorePolicyFrontier, RegimeInterval as CoreRegimeInterval,
     VerificationTier as CoreVerificationTier,
 };
+use std::collections::BTreeMap;
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -485,6 +487,25 @@ impl PyLadderPolicy {
         PyPolicyFrontier {
             inner: self.inner.cascade_thresholds(),
         }
+    }
+
+    fn expected_tier_rates(&self, posteriors: Vec<f64>) -> PyResult<BTreeMap<String, f64>> {
+        self.inner
+            .expected_tier_rates(&posteriors)
+            .map_err(to_py_err)
+    }
+
+    fn with_capacity_shadow_prices(
+        &self,
+        py: Python<'_>,
+        posteriors: Vec<f64>,
+        max_tier_rates: BTreeMap<String, f64>,
+    ) -> PyResult<(Self, BTreeMap<String, f64>)> {
+        let inner_ref = &self.inner;
+        let (pol, mus) = py
+            .allow_threads(|| inner_ref.with_capacity_shadow_prices(&posteriors, &max_tier_rates))
+            .map_err(to_py_err)?;
+        Ok((Self { inner: pol }, mus))
     }
 
     #[pyo3(signature = (posteriors, outcomes, seeds, static_cutoff=0.85))]
