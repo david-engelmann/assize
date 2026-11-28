@@ -1,0 +1,32 @@
+{
+  "bench_script": "benchmarks/bench_cost_frontier.py",
+  "iqr_library_ms": [
+    1.64,
+    7.135
+  ],
+  "machine": {
+    "cpu": "Apple M3 Max",
+    "loadavg": [
+      112.26904296875,
+      103.4033203125,
+      115.544921875
+    ],
+    "platform": "macOS-14.6-arm64-arm-64bit",
+    "python": "3.12.7",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13) (Homebrew)"
+  },
+  "measured_at_parent_sha": "173b453",
+  "measured_on": "2026-11-28",
+  "median_library_ms": 1.7,
+  "median_wall_ms": 83.31,
+  "repo": "assize",
+  "runs_library_ms": [
+    4.6,
+    9.67,
+    1.64,
+    1.7,
+    1.64
+  ],
+  "stdout": "assize Cost-Frontier Benchmark (N = 10,000, 11% adversarial failure tail)\nFrontier regimes : abstain:[0.000,0.213], verify(human_review):[0.213,0.610], verify(llm_judge):[0.610,0.940], verify(det_check):[0.940,0.992], trust:[0.992,1.000]\nRuntime          : 1.70 ms\nWall time        : 83.31 ms (incl. baselines & data generation)\n------------------------------------------------------------------------------\nPolicy                  Verif Spend   Exploit Loss     Total Cost    Net Utility\n------------------------------------------------------------------------------\nassize (ladder)            47871.90       56960.00      104831.90      294528.10\nstatic >= 0.85                 0.00      419520.00      419520.00     -150810.00\nverify-all (human)        125000.00        7360.00      132360.00      277465.00\n------------------------------------------------------------------------------\nassize audit rate: 91.15%\n",
+  "version": "0.3.0"
+}

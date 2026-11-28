@@ -57,6 +57,6 @@
     <text x="28" y="236" fill="#F87171" class="mono l6">static &gt;= 0.85                 0.00      419520.00      419520.00     -150810.00</text>
     <text x="28" y="258" fill="#93C5FD" class="mono l7">verify-all (human)        125000.00        7360.00      132360.00     +277465.00</text>
     <text x="28" y="280" fill="#334155" class="mono l8">------------------------------------------------------------------------------</text>
-    <text x="28" y="302" fill="#6EE7B7" class="mono l9">✓ Total cost reduced 75.0% vs static cutoff and 20.8% vs verify-all (1.53 ms)</text>
+    <text x="28" y="302" fill="#6EE7B7" class="mono l9">✓ Total cost reduced 75.0% vs static cutoff and 20.8% vs verify-all</text>
   </g>
 </svg>

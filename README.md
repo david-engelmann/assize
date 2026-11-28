@@ -105,6 +105,43 @@ fn main() -> Result<(), assize::AssizeError> {
 }
 ```
 
+### New in v0.3.0: Reviewer-Capacity Shadow Prices
+
+```python
+from assize import LadderPolicy, VerificationTier
+
+policy = LadderPolicy(
+    [VerificationTier("lint", cost=0.8, fn_rate=0.22, fp_rate=0.02),
+     VerificationTier("human", cost=5.0, fn_rate=0.005, fp_rate=0.005)],
+    upside=70.0, loss=260.0, asr_prior=0.05,
+)
+posteriors = [0.55 + 0.44 * i / 199 for i in range(200)]  # forecast traffic mix
+print(policy.expected_tier_rates(posteriors))              # human tier > 20% of traffic
+
+# Human reviewers can absorb at most 10% of traffic:
+throttled, surcharges = policy.with_capacity_shadow_prices(posteriors, {"human": 0.10})
+assert throttled.expected_tier_rates(posteriors)["human"] <= 0.10 + 1e-6
+print(surcharges)  # minimal mu_k >= 0 per tier; effective cost c_k + mu_k
+```
+
+```rust
+use std::collections::BTreeMap;
+use assize::{LadderPolicy, VerificationTier};
+
+let tiers = vec![
+    VerificationTier::new("lint", 0.8, 0.22, 0.02).unwrap(),
+    VerificationTier::new("human", 5.0, 0.005, 0.005).unwrap(),
+];
+let policy = LadderPolicy::new(tiers, 70.0, 260.0, 0.0, 0.05, 0.0, 0.25).unwrap();
+let posteriors: Vec<f64> = (0..200).map(|i| 0.55 + 0.44 * i as f64 / 199.0).collect();
+let caps = BTreeMap::from([("human".to_owned(), 0.10)]);
+let (throttled, mu) = policy.with_capacity_shadow_prices(&posteriors, &caps).unwrap();
+assert!(throttled.expected_tier_rates(&posteriors).unwrap()["human"] <= 0.10 + 1e-6);
+assert!(mu["human"] > 0.0);
+```
+
+Surcharges are found by coordinate-wise bisection on each capped tier's expected routing rate (deterministic `Verify` intervals plus expected spot-audit probability); each $\mu_k$ is the smallest non-negative surcharge that meets its cap.
+
 ---
 
 ## Architecture & Decision Flow
@@ -151,6 +188,8 @@ Consider binary latent state $Y \in \{0, 1\}$ ($1$ = valid, $0$ = failure) with 
 | `policy.thresholds` / `cascade_thresholds` | `() -> PolicyFrontier` | Exact analytical piecewise-linear single-shot and Bellman cascade frontiers. |
 | `policy.stackelberg_audit_rate` | `(attacker_gain, catch_penalty, tier_id=None) -> float` | Mookherjee–Png (1989) endogenous deterrence spot-audit probability. |
 | `policy.evaluate_frontier` | `(posteriors, outcomes, seeds, static_cutoff=0.85) -> FrontierReport` | Counterfactual simulation vs. static cutoff and verify-all baselines (`to_bytes` / `from_bytes` / `pickle` supported). |
+| `policy.expected_tier_rates` | `(posteriors) -> dict[str, float]` | Expected fraction of traffic routed to each tier (Verify + expected spot audits). |
+| `policy.with_capacity_shadow_prices` | `(posteriors, max_tier_rates) -> tuple[LadderPolicy, dict[str, float]]` | Minimal reviewer-capacity surcharges $\mu_k$ so capped tiers respect throughput limits. |
 
 ---
 
@@ -161,7 +200,6 @@ Reproduce locally with `./.venv/bin/python benchmarks/bench_cost_frontier.py`:
 ```text
 assize Cost-Frontier Benchmark (N = 10,000, 11% adversarial failure tail)
 Frontier regimes : abstain:[0.000,0.213], verify(human_review):[0.213,0.610], verify(llm_judge):[0.610,0.940], verify(det_check):[0.940,0.992], trust:[0.992,1.000]
-Runtime          : 1.53 ms
 ------------------------------------------------------------------------------
 Policy                  Verif Spend   Exploit Loss     Total Cost    Net Utility
 ------------------------------------------------------------------------------
@@ -171,6 +209,10 @@ verify-all (human)        125000.00        7360.00      132360.00      277465.00
 ------------------------------------------------------------------------------
 assize audit rate: 91.15%
 ```
+
+<!-- bench-provenance:start -->
+> **Library time:** median **1.70 ms** (IQR 1.64–7.13 ms) over 5 runs · wall time 83.31 ms · Apple M3 Max · rustc 1.99.1 (58cf8f9c3 2026-10-13) (Homebrew) · Python 3.12.7 · outcome lines verified identical across all runs · [raw results](./benchmarks/results/latest.json)
+<!-- bench-provenance:end -->
 
 ---
 

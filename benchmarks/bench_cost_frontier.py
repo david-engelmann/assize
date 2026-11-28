@@ -59,6 +59,7 @@ def generate_workload(n: int = 10_000) -> tuple[list[float], list[int], list[int
 
 
 def main() -> None:
+    t_wall0 = time.perf_counter()
     tiers = [
         VerificationTier("det_check", cost=0.80, fn_rate=0.22, fp_rate=0.02),
         VerificationTier("llm_judge", cost=4.00, fn_rate=0.07, fp_rate=0.015),
@@ -85,10 +86,12 @@ def main() -> None:
         f"{seg.regime}{f'({seg.tier_id})' if seg.tier_id else ''}:[{seg.p_low:.3f},{seg.p_high:.3f}]"
         for seg in frontier.intervals
     )
+    wall_ms = (time.perf_counter() - t_wall0) * 1000.0
 
     print("assize Cost-Frontier Benchmark (N = 10,000, 11% adversarial failure tail)")
     print(f"Frontier regimes : {regime_summary}")
     print(f"Runtime          : {elapsed_ms:.2f} ms")
+    print(f"Wall time        : {wall_ms:.2f} ms (incl. baselines & data generation)")
     print("-" * 78)
     print(f"{'Policy':<20} {'Verif Spend':>14} {'Exploit Loss':>14} {'Total Cost':>14} {'Net Utility':>14}")
     print("-" * 78)

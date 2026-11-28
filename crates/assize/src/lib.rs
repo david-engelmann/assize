@@ -1518,4 +1518,20 @@ mod tests {
         let empirical = (audits as f64) / (trials as f64);
         assert!((empirical - expected_q).abs() < 0.01);
     }
+
+    #[test]
+    fn readme_v030_snippet() {
+        let tiers = vec![
+            VerificationTier::new("lint", 0.8, 0.22, 0.02).unwrap(),
+            VerificationTier::new("human", 5.0, 0.005, 0.005).unwrap(),
+        ];
+        let policy = LadderPolicy::new(tiers, 70.0, 260.0, 0.0, 0.05, 0.0, 0.25).unwrap();
+        let posteriors: Vec<f64> = (0..200).map(|i| 0.55 + 0.44 * i as f64 / 199.0).collect();
+        let caps = BTreeMap::from([("human".to_owned(), 0.10)]);
+        let (throttled, mu) = policy
+            .with_capacity_shadow_prices(&posteriors, &caps)
+            .unwrap();
+        assert!(throttled.expected_tier_rates(&posteriors).unwrap()["human"] <= 0.10 + 1e-6);
+        assert!(mu["human"] > 0.0);
+    }
 }
