@@ -23,7 +23,7 @@ jobs:
       - uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --manifest-path crates/assize-py/Cargo.toml
+          args: --release --out dist --manifest-path crates/chow-py/Cargo.toml
           manylinux: auto
       - uses: actions/upload-artifact@v4
         with:
@@ -43,7 +43,7 @@ jobs:
       - uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --manifest-path crates/assize-py/Cargo.toml
+          args: --release --out dist --manifest-path crates/chow-py/Cargo.toml
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-macos-${{ matrix.target }}
@@ -59,7 +59,7 @@ jobs:
       - uses: PyO3/maturin-action@v1
         with:
           target: x64
-          args: --release --out dist --manifest-path crates/assize-py/Cargo.toml
+          args: --release --out dist --manifest-path crates/chow-py/Cargo.toml
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-windows-x64
@@ -72,7 +72,7 @@ jobs:
       - uses: PyO3/maturin-action@v1
         with:
           command: sdist
-          args: --out dist --manifest-path crates/assize-py/Cargo.toml
+          args: --out dist --manifest-path crates/chow-py/Cargo.toml
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-sdist
