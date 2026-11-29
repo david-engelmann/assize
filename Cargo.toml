@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["crates/assize", "crates/assize-py"]
+members = ["crates/chow", "crates/chow-py"]
 
 [workspace.package]
 version = "0.3.0"
 edition = "2021"
 license = "MIT"
 authors = ["David Engelmann"]
-repository = "https://github.com/david-engelmann/assize"
+repository = "https://github.com/david-engelmann/chow"

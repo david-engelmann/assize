@@ -1,6 +1,6 @@
-"""assize: Costly state verification ladder and randomized spot-audit scheduler."""
+"""chow: Costly state verification ladder and randomized spot-audit scheduler."""
 
-from ._assize import (
+from ._chow import (
     CascadeDecision,
     Decision,
     FrontierReport,

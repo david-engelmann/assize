@@ -1,8 +1,8 @@
-"""30-second quickstart for `assize`."""
+"""30-second quickstart for `chow`."""
 
 from __future__ import annotations
 
-from assize import LadderPolicy, VerificationTier
+from chow import LadderPolicy, VerificationTier
 
 
 def main() -> None:

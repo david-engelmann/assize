@@ -1,4 +1,4 @@
-"""Reproducible cost-frontier benchmark for `assize`.
+"""Reproducible cost-frontier benchmark for `chow`.
 
 Simulates 10,000 agent action proposals evaluated against a 3-tier verification
 ladder (cheap deterministic check, mid-cost LLM judge, expensive human review)
@@ -8,7 +8,7 @@ with an 11% adversarial failure tail (high-confidence deceptive failures).
 from __future__ import annotations
 
 import time
-from assize import LadderPolicy, VerificationTier
+from chow import LadderPolicy, VerificationTier
 
 
 def splitmix64(x: int) -> int:
@@ -88,7 +88,7 @@ def main() -> None:
     )
     wall_ms = (time.perf_counter() - t_wall0) * 1000.0
 
-    print("assize Cost-Frontier Benchmark (N = 10,000, 11% adversarial failure tail)")
+    print("chow Cost-Frontier Benchmark (N = 10,000, 11% adversarial failure tail)")
     print(f"Frontier regimes : {regime_summary}")
     print(f"Runtime          : {elapsed_ms:.2f} ms")
     print(f"Wall time        : {wall_ms:.2f} ms (incl. baselines & data generation)")
@@ -96,7 +96,7 @@ def main() -> None:
     print(f"{'Policy':<20} {'Verif Spend':>14} {'Exploit Loss':>14} {'Total Cost':>14} {'Net Utility':>14}")
     print("-" * 78)
     print(
-        f"{'assize (ladder)':<20} "
+        f"{'chow (ladder)':<20} "
         f"{report.verification_spend:>14.2f} "
         f"{report.exploit_loss:>14.2f} "
         f"{report.total_cost:>14.2f} "
@@ -117,7 +117,7 @@ def main() -> None:
         f"{report.verify_all_net_utility:>14.2f}"
     )
     print("-" * 78)
-    print(f"assize audit rate: {report.audit_rate * 100.0:.2f}%")
+    print(f"chow audit rate: {report.audit_rate * 100.0:.2f}%")
 
 
 if __name__ == "__main__":

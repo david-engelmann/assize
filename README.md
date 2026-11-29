@@ -1,15 +1,15 @@
 <div align="center">
 
-![assize — Costly State Verification & Audit Scheduler](./assets/banner.jpg)
+![chow — Costly State Verification & Audit Scheduler](./assets/banner.jpg)
 
-# assize
+# chow
 
 **Costly state verification ladders and adversarial spot-audit scheduling for autonomous agent systems.**
 
-[![Crates.io](https://img.shields.io/crates/v/assize.svg?style=flat-square&logo=rust)](https://crates.io/crates/assize)
-[![PyPI](https://img.shields.io/pypi/v/assize.svg?style=flat-square&logo=python&logoColor=white)](https://pypi.org/project/assize/)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B%20(abi3)-3776AB?style=flat-square&logo=python&logoColor=white)](https://pypi.org/project/assize/)
-[![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-10B981?style=flat-square&logo=rust)](./crates/assize/src/lib.rs)
+[![Crates.io](https://img.shields.io/crates/v/chow.svg?style=flat-square&logo=rust)](https://crates.io/crates/chow)
+[![PyPI](https://img.shields.io/pypi/v/chow.svg?style=flat-square&logo=python&logoColor=white)](https://pypi.org/project/chow/)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B%20(abi3)-3776AB?style=flat-square&logo=python&logoColor=white)](https://pypi.org/project/chow/)
+[![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-10B981?style=flat-square&logo=rust)](./crates/chow/src/lib.rs)
 [![License: MIT](https://img.shields.io/badge/license-MIT-F59E0B?style=flat-square)](./LICENSE)
 
 [**Quickstart**](#quickstart) · [**Money Shot & Benchmarks**](#benchmark-10000-decisions-with-11-adversarial-tail) · [**Mathematical Spec**](#mathematical-specification) · [**API Reference**](#api-reference) · [**Agent Economics Suite**](#the-agent-economics-suite)
@@ -18,19 +18,19 @@
 
 ---
 
-## Why `assize` Exists
+## Why `chow` Exists
 
 Every production agent pipeline faces Townsend's (1979) **Costly State Verification** dilemma: trusting unverified agent outputs exposes you to catastrophic tail failures, while routing every action through human or frontier-judge review destroys unit economics. Static confidence cutoffs (e.g., `trust if score >= 0.85`) fail even harder under **adversarial or distribution-shifted inputs** that fool the primary scorer into high confidence (`p = 0.94`) precisely when the action is invalid (`Y = 0`).
 
-`assize` solves the exact Bayes-optimal verification envelope across an ordered ladder of noisy inspection tiers (deterministic linters, mid-cost LLM judges, human review) in **microseconds**, and pairs the unverified `Trust` regime with **minimax randomized spot-audits** (`SplitMix64`-seeded) so high-confidence blind spots never go unpoliced.
+`chow` solves the exact Bayes-optimal verification envelope across an ordered ladder of noisy inspection tiers (deterministic linters, mid-cost LLM judges, human review) in **microseconds**, and pairs the unverified `Trust` regime with **minimax randomized spot-audits** (`SplitMix64`-seeded) so high-confidence blind spots never go unpoliced.
 
-![assize benchmark and 5-regime envelope money shot](./assets/money-shot.svg)
+![chow benchmark and 5-regime envelope money shot](./assets/money-shot.svg)
 
 ---
 
 ## Live Terminal Session
 
-![assize live terminal session](./assets/demo.svg)
+![chow live terminal session](./assets/demo.svg)
 
 ---
 
@@ -39,15 +39,15 @@ Every production agent pipeline faces Townsend's (1979) **Costly State Verificat
 ### Python (`PyPI` — prebuilt `abi3` wheels)
 
 ```bash
-pip install assize
+pip install chow
 # or with uv:
-uv add assize
+uv add chow
 ```
 
 ### Rust (`crates.io` — zero Python dependencies)
 
 ```bash
-cargo add assize
+cargo add chow
 ```
 
 ---
@@ -57,7 +57,7 @@ cargo add assize
 ### Python
 
 ```python
-from assize import LadderPolicy, VerificationTier
+from chow import LadderPolicy, VerificationTier
 
 tiers = [
     VerificationTier("det_check", cost=0.80, fn_rate=0.22, fp_rate=0.02),
@@ -87,9 +87,9 @@ print(decision.regime, decision.tier_id, decision.expected_value)
 ### Rust
 
 ```rust
-use assize::{LadderPolicy, VerificationTier};
+use chow::{LadderPolicy, VerificationTier};
 
-fn main() -> Result<(), assize::AssizeError> {
+fn main() -> Result<(), chow::ChowError> {
     let tiers = vec![
         VerificationTier::new("det_check", 0.80, 0.22, 0.02)?,
         VerificationTier::new("llm_judge", 4.00, 0.07, 0.015)?,
@@ -108,7 +108,7 @@ fn main() -> Result<(), assize::AssizeError> {
 ### New in v0.3.0: Reviewer-Capacity Shadow Prices
 
 ```python
-from assize import LadderPolicy, VerificationTier
+from chow import LadderPolicy, VerificationTier
 
 policy = LadderPolicy(
     [VerificationTier("lint", cost=0.8, fn_rate=0.22, fp_rate=0.02),
@@ -126,7 +126,7 @@ print(surcharges)  # minimal mu_k >= 0 per tier; effective cost c_k + mu_k
 
 ```rust
 use std::collections::BTreeMap;
-use assize::{LadderPolicy, VerificationTier};
+use chow::{LadderPolicy, VerificationTier};
 
 let tiers = vec![
     VerificationTier::new("lint", 0.8, 0.22, 0.02).unwrap(),
@@ -198,16 +198,16 @@ Consider binary latent state $Y \in \{0, 1\}$ ($1$ = valid, $0$ = failure) with 
 Reproduce locally with `./.venv/bin/python benchmarks/bench_cost_frontier.py`:
 
 ```text
-assize Cost-Frontier Benchmark (N = 10,000, 11% adversarial failure tail)
+chow Cost-Frontier Benchmark (N = 10,000, 11% adversarial failure tail)
 Frontier regimes : abstain:[0.000,0.213], verify(human_review):[0.213,0.610], verify(llm_judge):[0.610,0.940], verify(det_check):[0.940,0.992], trust:[0.992,1.000]
 ------------------------------------------------------------------------------
 Policy                  Verif Spend   Exploit Loss     Total Cost    Net Utility
 ------------------------------------------------------------------------------
-assize (ladder)            47871.90       56960.00      104831.90      294528.10
+chow (ladder)            47871.90       56960.00      104831.90      294528.10
 static >= 0.85                 0.00      419520.00      419520.00     -150810.00
 verify-all (human)        125000.00        7360.00      132360.00      277465.00
 ------------------------------------------------------------------------------
-assize audit rate: 91.15%
+chow audit rate: 91.15%
 ```
 
 <!-- bench-provenance:start -->
@@ -218,11 +218,11 @@ assize audit rate: 91.15%
 
 ## The Agent Economics Suite
 
-`assize` is part of an eleven-library pure-Rust + Python microeconomic stack for reliable multi-agent systems:
+`chow` is part of an eleven-library pure-Rust + Python microeconomic stack for reliable multi-agent systems:
 
 | Library | Mechanism | Production Problem Solved |
 | :--- | :--- | :--- |
-| **`assize`** *(this repo)* | Costly State Verification & Bellman Cascades | Routes noisy inspection tiers & Stackelberg spot audits (`-75.0%` cost vs. static cutoff). |
+| **`chow`** *(this repo)* | Costly State Verification & Bellman Cascades | Routes noisy inspection tiers & Stackelberg spot audits (`-75.0%` cost vs. static cutoff). |
 | [**`ville`**](https://github.com/david-engelmann/ville) | Anytime-Valid Betting E-Processes & A/B | Sequential evals, drift detectors & `e-BH` FDR (`-63.6%` samples, valid $\alpha \le 5\%$). |
 | [**`brierbook`**](https://github.com/david-engelmann/brierbook) | Cholesky Correlation LMSR & Truth Serum | Discounts correlated LLM judge clones + small-$N$ RBTS (`82.2%` vs. `63.0%` majority vote). |
 | [**`kantor`**](https://github.com/david-engelmann/kantor) | Picard Min-Cut & Shadow-Price Context Compiler | Exact DAG ancestor closures with KV-cache & spam pricing (`100.3%` util @ `19.0%` cost). |

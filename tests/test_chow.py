@@ -4,8 +4,8 @@ import math
 import pickle
 import pytest
 
-import assize
-from assize import LadderPolicy, VerificationTier
+import chow
+from chow import LadderPolicy, VerificationTier
 
 
 def test_chow_threshold_and_perfect_verifier_boundaries() -> None:
@@ -257,7 +257,7 @@ def test_capacity_shadow_prices_and_expected_rates() -> None:
 
 
 def test_public_exports() -> None:
-    assert set(assize.__all__) == {
+    assert set(chow.__all__) == {
         "CascadeDecision",
         "Decision",
         "FrontierReport",

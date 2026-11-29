@@ -1,5 +1,5 @@
-use assize::{
-    AssizeError, CascadeDecision as CoreCascadeDecision, Decision as CoreDecision,
+use chow::{
+    CascadeDecision as CoreCascadeDecision, ChowError, Decision as CoreDecision,
     FrontierReport as CoreFrontierReport, LadderPolicy as CoreLadderPolicy,
     PolicyFrontier as CorePolicyFrontier, RegimeInterval as CoreRegimeInterval,
     VerificationTier as CoreVerificationTier,
@@ -10,7 +10,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
-fn to_py_err(err: AssizeError) -> PyErr {
+fn to_py_err(err: ChowError) -> PyErr {
     PyValueError::new_err(err.to_string())
 }
 
@@ -19,7 +19,7 @@ fn check_u64_seed(seed: i128) -> PyResult<u64> {
         .map_err(|_| PyValueError::new_err(format!("rng_seed out of u64 range: {seed}")))
 }
 
-#[pyclass(name = "VerificationTier", module = "assize", frozen)]
+#[pyclass(name = "VerificationTier", module = "chow", frozen)]
 #[derive(Debug, Clone)]
 pub struct PyVerificationTier {
     pub(crate) inner: CoreVerificationTier,
@@ -62,7 +62,7 @@ impl PyVerificationTier {
     }
 }
 
-#[pyclass(name = "Decision", module = "assize", frozen)]
+#[pyclass(name = "Decision", module = "chow", frozen)]
 #[derive(Debug, Clone)]
 pub struct PyDecision {
     inner: CoreDecision,
@@ -113,7 +113,7 @@ impl PyDecision {
     }
 }
 
-#[pyclass(name = "CascadeDecision", module = "assize", frozen)]
+#[pyclass(name = "CascadeDecision", module = "chow", frozen)]
 #[derive(Debug, Clone)]
 pub struct PyCascadeDecision {
     inner: CoreCascadeDecision,
@@ -182,7 +182,7 @@ impl PyCascadeDecision {
     }
 }
 
-#[pyclass(name = "RegimeInterval", module = "assize", frozen)]
+#[pyclass(name = "RegimeInterval", module = "chow", frozen)]
 #[derive(Debug, Clone)]
 pub struct PyRegimeInterval {
     inner: CoreRegimeInterval,
@@ -231,7 +231,7 @@ impl PyRegimeInterval {
     }
 }
 
-#[pyclass(name = "PolicyFrontier", module = "assize", frozen)]
+#[pyclass(name = "PolicyFrontier", module = "chow", frozen)]
 #[derive(Debug, Clone)]
 pub struct PyPolicyFrontier {
     inner: CorePolicyFrontier,
@@ -269,7 +269,7 @@ impl PyPolicyFrontier {
     }
 }
 
-#[pyclass(name = "FrontierReport", module = "assize", frozen)]
+#[pyclass(name = "FrontierReport", module = "chow", frozen)]
 #[derive(Debug, Clone)]
 pub struct PyFrontierReport {
     inner: CoreFrontierReport,
@@ -353,7 +353,7 @@ impl PyFrontierReport {
     }
 }
 
-#[pyclass(name = "LadderPolicy", module = "assize", frozen)]
+#[pyclass(name = "LadderPolicy", module = "chow", frozen)]
 #[derive(Debug, Clone)]
 pub struct PyLadderPolicy {
     inner: CoreLadderPolicy,
@@ -565,7 +565,7 @@ impl PyLadderPolicy {
 }
 
 #[pymodule]
-fn _assize(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _chow(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyVerificationTier>()?;
     m.add_class::<PyDecision>()?;
     m.add_class::<PyCascadeDecision>()?;

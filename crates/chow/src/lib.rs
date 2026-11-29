@@ -2,7 +2,7 @@
 //! Costly state verification ladders, Smallwood–Sondik dynamic Bellman cascades, and
 //! Stackelberg / minimax randomized spot-audit scheduling.
 //!
-//! `assize` solves both the single-shot Townsend (1979) verification envelope and the
+//! `chow` solves both the single-shot Townsend (1979) verification envelope and the
 //! multi-stage dynamic Bellman escalation envelope over an ordered ladder of noisy inspection
 //! tiers ([`VerificationTier`]), paired with deterministic `SplitMix64` spot-audits (`SpotAudit`)
 //! in the trust regime.
@@ -10,7 +10,7 @@
 //! # Quickstart
 //!
 //! ```rust
-//! use assize::{LadderPolicy, Regime, VerificationTier};
+//! use chow::{LadderPolicy, Regime, VerificationTier};
 //!
 //! let tiers = vec![
 //!     VerificationTier::new("det_check", 0.80, 0.22, 0.02).unwrap(),
@@ -35,11 +35,11 @@ use thiserror::Error;
 const TIE_EPS: f64 = 1e-13;
 const INTERVAL_EPS: f64 = 1e-12;
 const SIGNAL_STREAM_TAG: u64 = 0xd1b5_4a32_d192_ed03;
-const SNAP_ASSIZE: &[u8; 4] = b"AS02";
+const SNAP_CHOW: &[u8; 4] = b"AS02";
 
-/// Errors returned by `assize` constructors, decision dispatch, and evaluation routines.
+/// Errors returned by `chow` constructors, decision dispatch, and evaluation routines.
 #[derive(Debug, Clone, PartialEq, Error)]
-pub enum AssizeError {
+pub enum ChowError {
     #[error("tier id must be non-empty")]
     EmptyTierId,
     #[error("duplicate tier id: {0}")]
@@ -161,19 +161,19 @@ impl VerificationTier {
         cost: f64,
         fn_rate: f64,
         fp_rate: f64,
-    ) -> Result<Self, AssizeError> {
+    ) -> Result<Self, ChowError> {
         let id = id.into();
         if id.trim().is_empty() {
-            return Err(AssizeError::EmptyTierId);
+            return Err(ChowError::EmptyTierId);
         }
         if !cost.is_finite() || cost <= 0.0 {
-            return Err(AssizeError::InvalidTierCost { id, value: cost });
+            return Err(ChowError::InvalidTierCost { id, value: cost });
         }
         if !fn_rate.is_finite() || !(0.0..1.0).contains(&fn_rate) {
-            return Err(AssizeError::InvalidFnRate { id, value: fn_rate });
+            return Err(ChowError::InvalidFnRate { id, value: fn_rate });
         }
         if !fp_rate.is_finite() || !(0.0..1.0).contains(&fp_rate) {
-            return Err(AssizeError::InvalidFpRate { id, value: fp_rate });
+            return Err(ChowError::InvalidFpRate { id, value: fp_rate });
         }
         Ok(Self {
             id,
@@ -424,18 +424,18 @@ impl LadderPolicy {
         asr_prior: f64,
         min_audit_rate: f64,
         max_audit_rate: f64,
-    ) -> Result<Self, AssizeError> {
+    ) -> Result<Self, ChowError> {
         if !upside.is_finite() || upside <= 0.0 {
-            return Err(AssizeError::InvalidUpside(upside));
+            return Err(ChowError::InvalidUpside(upside));
         }
         if !loss.is_finite() || loss <= 0.0 {
-            return Err(AssizeError::InvalidLoss(loss));
+            return Err(ChowError::InvalidLoss(loss));
         }
         if !abstain_value.is_finite() {
-            return Err(AssizeError::InvalidAbstainValue(abstain_value));
+            return Err(ChowError::InvalidAbstainValue(abstain_value));
         }
         if !asr_prior.is_finite() || !(0.0..1.0).contains(&asr_prior) {
-            return Err(AssizeError::InvalidAsrPrior(asr_prior));
+            return Err(ChowError::InvalidAsrPrior(asr_prior));
         }
         if !min_audit_rate.is_finite()
             || !max_audit_rate.is_finite()
@@ -443,7 +443,7 @@ impl LadderPolicy {
             || max_audit_rate > 1.0
             || min_audit_rate > max_audit_rate
         {
-            return Err(AssizeError::InvalidAuditRateBounds {
+            return Err(ChowError::InvalidAuditRateBounds {
                 min: min_audit_rate,
                 max: max_audit_rate,
             });
@@ -453,7 +453,7 @@ impl LadderPolicy {
         for tier in &tiers {
             VerificationTier::new(&tier.id, tier.cost, tier.fn_rate, tier.fp_rate)?;
             if !seen.insert(tier.id.clone()) {
-                return Err(AssizeError::DuplicateTierId(tier.id.clone()));
+                return Err(ChowError::DuplicateTierId(tier.id.clone()));
             }
         }
 
@@ -722,12 +722,12 @@ impl LadderPolicy {
         posterior: f64,
         tier_id: &str,
         passed: bool,
-    ) -> Result<f64, AssizeError> {
+    ) -> Result<f64, ChowError> {
         if !posterior.is_finite() || !(0.0..=1.0).contains(&posterior) {
-            return Err(AssizeError::InvalidPosterior(posterior));
+            return Err(ChowError::InvalidPosterior(posterior));
         }
         let Some(tier) = self.tiers.iter().find(|t| t.id == tier_id) else {
-            return Err(AssizeError::UnknownTierId(tier_id.to_owned()));
+            return Err(ChowError::UnknownTierId(tier_id.to_owned()));
         };
         Ok(Self::posterior_after_tier(posterior, tier, passed))
     }
@@ -774,14 +774,14 @@ impl LadderPolicy {
         attacker_gain: f64,
         catch_penalty: f64,
         tier_id: Option<&str>,
-    ) -> Result<f64, AssizeError> {
+    ) -> Result<f64, ChowError> {
         if !attacker_gain.is_finite() || attacker_gain <= 0.0 {
-            return Err(AssizeError::InvalidStackelbergParams(
+            return Err(ChowError::InvalidStackelbergParams(
                 "attacker_gain must be finite and > 0",
             ));
         }
         if !catch_penalty.is_finite() || catch_penalty < 0.0 {
-            return Err(AssizeError::InvalidStackelbergParams(
+            return Err(ChowError::InvalidStackelbergParams(
                 "catch_penalty must be finite and >= 0",
             ));
         }
@@ -790,10 +790,10 @@ impl LadderPolicy {
                 .tiers
                 .iter()
                 .find(|t| t.id == tid)
-                .ok_or_else(|| AssizeError::UnknownTierId(tid.to_owned()))?,
+                .ok_or_else(|| ChowError::UnknownTierId(tid.to_owned()))?,
             None => {
                 let Some(k_star) = self.cheapest_tier_idx else {
-                    return Err(AssizeError::InvalidStackelbergParams(
+                    return Err(ChowError::InvalidStackelbergParams(
                         "policy has no verification tiers",
                     ));
                 };
@@ -865,9 +865,9 @@ impl LadderPolicy {
     }
 
     /// Select the Bayes-optimal single-shot action in `O(log K)` (with deterministic SplitMix64 spot-audits).
-    pub fn decide(&self, posterior: f64, rng_seed: u64) -> Result<Decision, AssizeError> {
+    pub fn decide(&self, posterior: f64, rng_seed: u64) -> Result<Decision, ChowError> {
         if !posterior.is_finite() || !(0.0..=1.0).contains(&posterior) {
-            return Err(AssizeError::InvalidPosterior(posterior));
+            return Err(ChowError::InvalidPosterior(posterior));
         }
         let (
             regime,
@@ -892,9 +892,9 @@ impl LadderPolicy {
         &self,
         posteriors: &[f64],
         rng_seeds: &[u64],
-    ) -> Result<Vec<Decision>, AssizeError> {
+    ) -> Result<Vec<Decision>, ChowError> {
         if posteriors.len() != rng_seeds.len() {
-            return Err(AssizeError::LengthMismatch {
+            return Err(ChowError::LengthMismatch {
                 posteriors: posteriors.len(),
                 outcomes: posteriors.len(),
                 seeds: rng_seeds.len(),
@@ -908,9 +908,9 @@ impl LadderPolicy {
     }
 
     /// Select the optimal dynamic Bellman multi-stage cascade action and lookahead escalation plan.
-    pub fn decide_cascade(&self, posterior: f64) -> Result<CascadeDecision, AssizeError> {
+    pub fn decide_cascade(&self, posterior: f64) -> Result<CascadeDecision, ChowError> {
         if !posterior.is_finite() || !(0.0..=1.0).contains(&posterior) {
-            return Err(AssizeError::InvalidPosterior(posterior));
+            return Err(ChowError::InvalidPosterior(posterior));
         }
         let ss_seg = eval_envelope_at(&self.single_shot_segments, posterior);
         let ss_ev = ss_seg.intercept + ss_seg.slope * posterior;
@@ -988,10 +988,10 @@ impl LadderPolicy {
     pub fn expected_tier_rates(
         &self,
         posteriors: &[f64],
-    ) -> Result<BTreeMap<String, f64>, AssizeError> {
+    ) -> Result<BTreeMap<String, f64>, ChowError> {
         for &p in posteriors {
             if !p.is_finite() || !(0.0..=1.0).contains(&p) {
-                return Err(AssizeError::InvalidPosterior(p));
+                return Err(ChowError::InvalidPosterior(p));
             }
         }
         let mut counts = vec![0.0_f64; self.tiers.len()];
@@ -1028,19 +1028,19 @@ impl LadderPolicy {
         &self,
         posteriors: &[f64],
         max_tier_rates: &BTreeMap<String, f64>,
-    ) -> Result<(Self, BTreeMap<String, f64>), AssizeError> {
+    ) -> Result<(Self, BTreeMap<String, f64>), ChowError> {
         for &p in posteriors {
             if !p.is_finite() || !(0.0..=1.0).contains(&p) {
-                return Err(AssizeError::InvalidPosterior(p));
+                return Err(ChowError::InvalidPosterior(p));
             }
         }
         let mut cap_by_idx: Vec<Option<f64>> = vec![None; self.tiers.len()];
         for (tid, &cap) in max_tier_rates {
             let Some(idx) = self.tiers.iter().position(|t| &t.id == tid) else {
-                return Err(AssizeError::UnknownTierId(tid.clone()));
+                return Err(ChowError::UnknownTierId(tid.clone()));
             };
             if !cap.is_finite() || cap <= 0.0 || cap > 1.0 {
-                return Err(AssizeError::InvalidCapacityRate {
+                return Err(ChowError::InvalidCapacityRate {
                     id: tid.clone(),
                     value: cap,
                 });
@@ -1049,7 +1049,7 @@ impl LadderPolicy {
         }
 
         let mut surcharges = vec![0.0_f64; self.tiers.len()];
-        let build_candidate = |mus: &[f64]| -> Result<Self, AssizeError> {
+        let build_candidate = |mus: &[f64]| -> Result<Self, ChowError> {
             let adj_tiers: Vec<VerificationTier> = self
                 .tiers
                 .iter()
@@ -1093,7 +1093,7 @@ impl LadderPolicy {
                     let hi_pol = build_candidate(&surcharges)?;
                     let hi_rate = hi_pol.expected_tier_rates(posteriors)?[&self.tiers[idx].id];
                     if hi_rate > cap + 1e-6 {
-                        return Err(AssizeError::InfeasibleCapacity {
+                        return Err(ChowError::InfeasibleCapacity {
                             id: self.tiers[idx].id.clone(),
                             min_rate: hi_rate,
                             max_rate: cap,
@@ -1129,7 +1129,7 @@ impl LadderPolicy {
                 if let Some(cap) = *maybe_cap {
                     let r = final_rates[&self.tiers[idx].id];
                     if r > cap + 1e-5 {
-                        return Err(AssizeError::InfeasibleCapacity {
+                        return Err(ChowError::InfeasibleCapacity {
                             id: self.tiers[idx].id.clone(),
                             min_rate: r,
                             max_rate: cap,
@@ -1158,7 +1158,7 @@ impl LadderPolicy {
         posteriors: &[f64],
         outcomes: &[u8],
         seeds: &[u64],
-    ) -> Result<FrontierReport, AssizeError> {
+    ) -> Result<FrontierReport, ChowError> {
         self.evaluate_frontier_with_cutoff(posteriors, outcomes, seeds, 0.85)
     }
 
@@ -1170,16 +1170,16 @@ impl LadderPolicy {
         outcomes: &[u8],
         seeds: &[u64],
         static_cutoff: f64,
-    ) -> Result<FrontierReport, AssizeError> {
+    ) -> Result<FrontierReport, ChowError> {
         if posteriors.len() != outcomes.len() || posteriors.len() != seeds.len() {
-            return Err(AssizeError::LengthMismatch {
+            return Err(ChowError::LengthMismatch {
                 posteriors: posteriors.len(),
                 outcomes: outcomes.len(),
                 seeds: seeds.len(),
             });
         }
         if !static_cutoff.is_finite() || !(0.0..=1.0).contains(&static_cutoff) {
-            return Err(AssizeError::InvalidStaticCutoff(static_cutoff));
+            return Err(ChowError::InvalidStaticCutoff(static_cutoff));
         }
 
         let mut verification_spend = NeumaierSum::default();
@@ -1197,11 +1197,11 @@ impl LadderPolicy {
         for idx in 0..posteriors.len() {
             let p = posteriors[idx];
             if !p.is_finite() || !(0.0..=1.0).contains(&p) {
-                return Err(AssizeError::InvalidPosterior(p));
+                return Err(ChowError::InvalidPosterior(p));
             }
             let y = outcomes[idx];
             if y > 1 {
-                return Err(AssizeError::InvalidOutcome {
+                return Err(ChowError::InvalidOutcome {
                     index: idx,
                     value: y,
                 });
@@ -1340,7 +1340,7 @@ impl LadderPolicy {
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::with_capacity(128);
-        buf.extend_from_slice(SNAP_ASSIZE);
+        buf.extend_from_slice(SNAP_CHOW);
         buf.extend_from_slice(&self.upside.to_le_bytes());
         buf.extend_from_slice(&self.loss.to_le_bytes());
         buf.extend_from_slice(&self.abstain_value.to_le_bytes());
@@ -1360,21 +1360,21 @@ impl LadderPolicy {
     }
 
     /// Restore a [`LadderPolicy`] from bytes produced by [`LadderPolicy::to_bytes`].
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, AssizeError> {
-        if bytes.len() < 60 || &bytes[..4] != SNAP_ASSIZE {
-            return Err(AssizeError::InvalidSnapshot("bad magic header"));
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChowError> {
+        if bytes.len() < 60 || &bytes[..4] != SNAP_CHOW {
+            return Err(ChowError::InvalidSnapshot("bad magic header"));
         }
         let mut pos = 4_usize;
-        let rd_u64 = |b: &[u8], p: &mut usize| -> Result<u64, AssizeError> {
+        let rd_u64 = |b: &[u8], p: &mut usize| -> Result<u64, ChowError> {
             if *p + 8 > b.len() {
-                return Err(AssizeError::InvalidSnapshot("unexpected EOF"));
+                return Err(ChowError::InvalidSnapshot("unexpected EOF"));
             }
             let mut a = [0_u8; 8];
             a.copy_from_slice(&b[*p..*p + 8]);
             *p += 8;
             Ok(u64::from_le_bytes(a))
         };
-        let rd_f64 = |b: &[u8], p: &mut usize| -> Result<f64, AssizeError> {
+        let rd_f64 = |b: &[u8], p: &mut usize| -> Result<f64, ChowError> {
             Ok(f64::from_bits(rd_u64(b, p)?))
         };
 
@@ -1385,19 +1385,19 @@ impl LadderPolicy {
         let min_audit_rate = rd_f64(bytes, &mut pos)?;
         let max_audit_rate = rd_f64(bytes, &mut pos)?;
         let n_tiers = usize::try_from(rd_u64(bytes, &mut pos)?)
-            .map_err(|_| AssizeError::InvalidSnapshot("tier count overflow"))?;
+            .map_err(|_| ChowError::InvalidSnapshot("tier count overflow"))?;
         if n_tiers > 10_000 {
-            return Err(AssizeError::InvalidSnapshot("excessive tier count"));
+            return Err(ChowError::InvalidSnapshot("excessive tier count"));
         }
         let mut tiers = Vec::with_capacity(n_tiers);
         for _ in 0..n_tiers {
             let id_len = usize::try_from(rd_u64(bytes, &mut pos)?)
-                .map_err(|_| AssizeError::InvalidSnapshot("id len overflow"))?;
+                .map_err(|_| ChowError::InvalidSnapshot("id len overflow"))?;
             if pos + id_len > bytes.len() {
-                return Err(AssizeError::InvalidSnapshot("unexpected EOF in tier id"));
+                return Err(ChowError::InvalidSnapshot("unexpected EOF in tier id"));
             }
             let id = std::str::from_utf8(&bytes[pos..pos + id_len])
-                .map_err(|_| AssizeError::InvalidSnapshot("invalid UTF-8 tier id"))?
+                .map_err(|_| ChowError::InvalidSnapshot("invalid UTF-8 tier id"))?
                 .to_owned();
             pos += id_len;
             let cost = rd_f64(bytes, &mut pos)?;
@@ -1406,7 +1406,7 @@ impl LadderPolicy {
             tiers.push(VerificationTier::new(id, cost, fn_rate, fp_rate)?);
         }
         if pos != bytes.len() {
-            return Err(AssizeError::InvalidSnapshot("trailing bytes"));
+            return Err(ChowError::InvalidSnapshot("trailing bytes"));
         }
         Self::new(
             tiers,

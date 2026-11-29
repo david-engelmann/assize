@@ -1,20 +1,20 @@
 [package]
-name = "assize-py"
+name = "chow-py"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Python bindings for assize costly state verification ladder"
+description = "Python bindings for chow costly state verification ladder"
 publish = false
 
 [lib]
-name = "_assize"
+name = "_chow"
 crate-type = ["cdylib"]
 
 [features]
 extension-module = ["pyo3/extension-module"]
 
 [dependencies]
-assize = { path = "../assize" }
+chow = { path = "../chow" }
 pyo3 = { version = "0.24", features = ["abi3-py39"] }

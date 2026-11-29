@@ -1,4 +1,4 @@
-use assize::{LadderPolicy, VerificationTier};
+use chow::{LadderPolicy, VerificationTier};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tiers = vec![

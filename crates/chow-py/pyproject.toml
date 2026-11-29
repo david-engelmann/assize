@@ -3,7 +3,7 @@ requires = ["maturin>=1.7,<2.0"]
 build-backend = "maturin"
 
 [project]
-name = "assize"
+name = "chow"
 version = "0.3.0"
 description = "Costly state verification ladder and randomized spot-audit scheduler"
 readme = "../../README.md"
@@ -28,13 +28,13 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/david-engelmann/assize"
-Repository = "https://github.com/david-engelmann/assize"
-Documentation = "https://github.com/david-engelmann/assize#readme"
-Changelog = "https://github.com/david-engelmann/assize/blob/main/CHANGELOG.md"
-Issues = "https://github.com/david-engelmann/assize/issues"
+Homepage = "https://github.com/david-engelmann/chow"
+Repository = "https://github.com/david-engelmann/chow"
+Documentation = "https://github.com/david-engelmann/chow#readme"
+Changelog = "https://github.com/david-engelmann/chow/blob/main/CHANGELOG.md"
+Issues = "https://github.com/david-engelmann/chow/issues"
 
 [tool.maturin]
 python-source = "python"
-module-name = "assize._assize"
+module-name = "chow._chow"
 features = ["pyo3/extension-module"]
