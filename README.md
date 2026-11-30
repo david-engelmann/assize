@@ -18,6 +18,74 @@
 
 ---
 
+`chow` takes the probability that an agent action is valid, the payoff if it is valid, the loss if it is not, and the cost and error rates of each inspection tier, and returns whether to abstain, send the action to one tier, or trust it, with a seeded random spot audit on a share of the trusted actions.
+
+## Run It
+
+From a fresh clone, with a stable Rust toolchain:
+
+```sh
+git clone https://github.com/david-engelmann/chow
+cd chow
+cargo run -q -p chow --example quickstart
+```
+
+Output:
+
+```text
+Chow unverified cutoff: 0.8312
+  p in [0.000, 0.213] => abstain tier=None
+  p in [0.213, 0.610] => verify tier=Some("human_review")
+  p in [0.610, 0.940] => verify tier=Some("llm_judge")
+  p in [0.940, 0.992] => verify tier=Some("det_check")
+  p in [0.992, 1.000] => trust tier=None
+p=0.120 -> regime=abstain tier=-              audit_p=0.000 EV=+0.00
+p=0.450 -> regime=verify tier=human_review   audit_p=1.000 EV=+15.72
+p=0.800 -> regime=verify tier=llm_judge      audit_p=1.000 EV=+42.74
+p=0.960 -> regime=verify tier=det_check      audit_p=1.000 EV=+57.54
+p=0.996 -> regime=trust tier=-              audit_p=0.150 EV=+63.46
+```
+
+The example is [`crates/chow/examples/quickstart.rs`](./crates/chow/examples/quickstart.rs). It builds a three-tier ladder (a deterministic check, a model judge and human review), prints the regime for each interval of the validity probability `p`, then routes five actions. The last action lands in the trust regime with a spot-audit probability of 0.150, and its seed did not draw an audit.
+
+## Scope
+
+| In scope | Entry point |
+| :--- | :--- |
+| Choosing between abstaining, one inspection tier and trusting, as exact intervals over `p` in `[0, 1]` | `LadderPolicy::new`, `LadderPolicy::thresholds`, `LadderPolicy::decide` |
+| Seeded spot audits on the cheapest tier in the trust regime, clamped between a minimum and maximum audit rate | `LadderPolicy::spot_audit_probability`, `LadderPolicy::decide` |
+| Multi-stage routing where a tier's result can send the action to another tier | `LadderPolicy::decide_cascade`, `LadderPolicy::cascade_thresholds` |
+| Bayes update of `p` after a tier passes or fails an action | `LadderPolicy::update_posterior` |
+| Audit rate that makes a deliberate exploit unprofitable for a given gain and penalty | `LadderPolicy::stackelberg_audit_rate` |
+| Expected share of traffic per tier, and cost surcharges that keep capped tiers under a throughput limit | `LadderPolicy::expected_tier_rates`, `LadderPolicy::with_capacity_shadow_prices` |
+| Replay of labelled actions against a static cutoff and a verify-everything baseline | `LadderPolicy::evaluate_frontier`, `LadderPolicy::evaluate_frontier_with_cutoff` |
+| Byte snapshots of a policy | `LadderPolicy::to_bytes`, `LadderPolicy::from_bytes` |
+| Python bindings for the same API | `crates/chow-py` |
+
+| Out of scope | Notes |
+| :--- | :--- |
+| Running verifiers, calling models or estimating `p` | Probabilities, payoffs, costs and error rates are inputs you supply |
+| Learning tier error rates from data | Each tier's `fn_rate` and `fp_rate` are fixed when you build it |
+| Outcomes with more than two states | An action is either valid or invalid |
+| Queues, reviewer scheduling over time and networking | The crate is a pure library with `serde` and `thiserror` as its only dependencies |
+
+## Related Repos
+
+- [`vickrey`](https://github.com/david-engelmann/vickrey) picks and pays contractors by quality, latency and price, and sizes audit escrows.
+- [`harsanyi`](https://github.com/david-engelmann/harsanyi) assigns credit to agents in a pipeline and prunes the ones that cost more than they add.
+- [`deror`](https://github.com/david-engelmann/deror) allocates shared resources without money.
+- [`pigou`](https://github.com/david-engelmann/pigou) prices congestion and admission for shared resources.
+
+## Docs
+
+- [docs/README.md](./docs/README.md) is the docs index.
+- [docs/api.md](./docs/api.md) covers each public function, its inputs and its result fields.
+- [CHANGELOG.md](./CHANGELOG.md) lists changes by release.
+- [CONTRIBUTING.md](./CONTRIBUTING.md) lists the local checks.
+- [SECURITY.md](./SECURITY.md) covers reporting a vulnerability.
+
+---
+
 ## Why `chow` Exists
 
 Every production agent pipeline faces Townsend's (1979) **Costly State Verification** dilemma: trusting unverified agent outputs exposes you to catastrophic tail failures, while routing every action through human or frontier-judge review destroys unit economics. Static confidence cutoffs (e.g., `trust if score >= 0.85`) fail even harder under **adversarial or distribution-shifted inputs** that fool the primary scorer into high confidence (`p = 0.94`) precisely when the action is invalid (`Y = 0`).
@@ -36,19 +104,26 @@ Every production agent pipeline faces Townsend's (1979) **Costly State Verificat
 
 ## Installation
 
-### Python (`PyPI` — prebuilt `abi3` wheels)
+The `chow` crate and the `chow` Python package are not published on crates.io or PyPI yet. Install from the repository instead.
+
+### Rust (from git, no Python dependencies)
 
 ```bash
-pip install chow
-# or with uv:
-uv add chow
+cargo add chow --git https://github.com/david-engelmann/chow
 ```
 
-### Rust (`crates.io` — zero Python dependencies)
+### Python (build from a clone)
 
 ```bash
-cargo add chow
+git clone https://github.com/david-engelmann/chow
+cd chow
+python3 -m venv .venv
+source .venv/bin/activate
+pip install maturin
+maturin develop --release --manifest-path crates/chow-py/Cargo.toml
 ```
+
+The bindings are built as `abi3` for Python 3.9 and newer.
 
 ---
 
