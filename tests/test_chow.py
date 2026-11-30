@@ -266,3 +266,30 @@ def test_public_exports() -> None:
         "RegimeInterval",
         "VerificationTier",
     }
+
+
+def test_phase1_frontier_argmax_and_cascade_python() -> None:
+    tiers = [
+        VerificationTier("cheap", cost=0.4, fn_rate=0.30, fp_rate=0.05),
+        VerificationTier("deep", cost=1.5, fn_rate=0.05, fp_rate=0.02),
+    ]
+    pol = LadderPolicy(tiers, upside=9.0, loss=7.0, abstain_value=0.5)
+    frontier = pol.thresholds()
+    assert frontier.intervals[0].p_low == 0.0
+    assert frontier.intervals[-1].p_high == 1.0
+
+    def branch_best(t: VerificationTier, p: float) -> float:
+        a_, b_ = t.fp_rate, t.fn_rate
+        p_pass = p * (1 - a_) + (1 - p) * b_
+        pass_best = max(p * (1 - a_) * 9.0 - (1 - p) * b_ * 7.0, p_pass * 0.5)
+        fail_best = max(p * a_ * 9.0 - (1 - p) * (1 - b_) * 7.0, (1 - p_pass) * 0.5)
+        return -t.cost + pass_best + fail_best
+
+    cascade = pol.cascade_thresholds()
+    for i in range(21):
+        p = i / 20
+        want = max(0.5, -7.0 + 16.0 * p, *(branch_best(t, p) for t in tiers))
+        seg = next(s for s in frontier.intervals if s.p_low <= p < s.p_high or (p == 1.0 and s.p_high == 1.0))
+        assert math.isclose(seg.intercept + seg.slope * p, want, abs_tol=1e-9)
+        cseg = next(s for s in cascade.intervals if s.p_low <= p < s.p_high or (p == 1.0 and s.p_high == 1.0))
+        assert cseg.intercept + cseg.slope * p >= want - 1e-9
