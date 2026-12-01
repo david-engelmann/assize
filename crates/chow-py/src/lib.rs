@@ -1,7 +1,8 @@
 use chow::{
-    CascadeDecision as CoreCascadeDecision, ChowError, Decision as CoreDecision,
-    FrontierReport as CoreFrontierReport, LadderPolicy as CoreLadderPolicy,
-    PolicyFrontier as CorePolicyFrontier, RegimeInterval as CoreRegimeInterval,
+    CapacitySolver as CoreCapacitySolver, CascadeDecision as CoreCascadeDecision, ChowError,
+    Decision as CoreDecision, FrontierReport as CoreFrontierReport,
+    LadderPolicy as CoreLadderPolicy, PolicyFrontier as CorePolicyFrontier,
+    RegimeInterval as CoreRegimeInterval, TierCalibrator as CoreTierCalibrator,
     VerificationTier as CoreVerificationTier,
 };
 use std::collections::BTreeMap;
@@ -564,6 +565,123 @@ impl PyLadderPolicy {
     }
 }
 
+#[pyclass(name = "TierCalibrator", module = "chow")]
+#[derive(Debug, Clone)]
+pub struct PyTierCalibrator {
+    inner: CoreTierCalibrator,
+}
+
+#[pymethods]
+impl PyTierCalibrator {
+    #[new]
+    #[pyo3(signature = (credibility, prior_alpha=1.0, prior_beta=1.0))]
+    fn new(credibility: f64, prior_alpha: f64, prior_beta: f64) -> PyResult<Self> {
+        let inner = CoreTierCalibrator::with_prior(credibility, prior_alpha, prior_beta)
+            .map_err(to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn credibility(&self) -> f64 {
+        self.inner.credibility()
+    }
+
+    fn register(&mut self, tier_id: String) {
+        self.inner.register(tier_id);
+    }
+
+    fn record_outcome(&mut self, tier_id: &str, tier_passed: bool, truth_bad: bool) {
+        self.inner.record_outcome(tier_id, tier_passed, truth_bad);
+    }
+
+    fn observations(&self, tier_id: &str) -> Option<(u64, u64, u64, u64)> {
+        self.inner.observations(tier_id)
+    }
+
+    fn fn_rate_upper(&self, tier_id: &str) -> Option<f64> {
+        self.inner.fn_rate_upper(tier_id)
+    }
+
+    fn fp_rate_upper(&self, tier_id: &str) -> Option<f64> {
+        self.inner.fp_rate_upper(tier_id)
+    }
+
+    fn fn_rate_mean(&self, tier_id: &str) -> Option<f64> {
+        self.inner.fn_rate_mean(tier_id)
+    }
+
+    fn fp_rate_mean(&self, tier_id: &str) -> Option<f64> {
+        self.inner.fp_rate_mean(tier_id)
+    }
+
+    fn calibrated_rates(&self) -> BTreeMap<String, (f64, f64)> {
+        self.inner.calibrated_rates()
+    }
+
+    fn apply_to(&self, policy: &PyLadderPolicy) -> PyResult<PyLadderPolicy> {
+        let inner = self.inner.apply_to(&policy.inner).map_err(to_py_err)?;
+        Ok(PyLadderPolicy { inner })
+    }
+
+    fn to_bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.inner.to_bytes())
+    }
+
+    #[staticmethod]
+    fn from_bytes(bytes: Vec<u8>) -> PyResult<Self> {
+        let inner = CoreTierCalibrator::from_bytes(&bytes).map_err(to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    fn __repr__(&self) -> String {
+        format!("TierCalibrator(credibility={})", self.inner.credibility())
+    }
+}
+
+#[pyclass(name = "CapacitySolver", module = "chow")]
+#[derive(Debug, Clone)]
+pub struct PyCapacitySolver {
+    inner: CoreCapacitySolver,
+}
+
+#[pymethods]
+impl PyCapacitySolver {
+    #[new]
+    fn new(base: &PyLadderPolicy, max_tier_rates: BTreeMap<String, f64>) -> PyResult<Self> {
+        let inner = CoreCapacitySolver::new(&base.inner, &max_tier_rates).map_err(to_py_err)?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn evaluations(&self) -> u64 {
+        self.inner.evaluations()
+    }
+
+    fn surcharges(&self) -> BTreeMap<String, f64> {
+        self.inner.surcharges()
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn solve(
+        &mut self,
+        py: Python<'_>,
+        posteriors: Vec<f64>,
+    ) -> PyResult<(PyLadderPolicy, BTreeMap<String, f64>)> {
+        let inner_ref = &mut self.inner;
+        let (pol, mus) = py
+            .allow_threads(|| inner_ref.solve(&posteriors))
+            .map_err(to_py_err)?;
+        Ok((PyLadderPolicy { inner: pol }, mus))
+    }
+
+    fn __repr__(&self) -> String {
+        format!("CapacitySolver(evaluations={})", self.inner.evaluations())
+    }
+}
+
 #[pymodule]
 fn _chow(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyVerificationTier>()?;
@@ -573,5 +691,7 @@ fn _chow(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyPolicyFrontier>()?;
     m.add_class::<PyFrontierReport>()?;
     m.add_class::<PyLadderPolicy>()?;
+    m.add_class::<PyTierCalibrator>()?;
+    m.add_class::<PyCapacitySolver>()?;
     Ok(())
 }

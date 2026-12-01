@@ -72,6 +72,10 @@ pub enum ChowError {
     InvalidStackelbergParams(&'static str),
     #[error("invalid max audit rate for tier '{id}': {value} (must be finite and in (0, 1])")]
     InvalidCapacityRate { id: String, value: f64 },
+    #[error("invalid credibility level: {0} (must be finite and in (0, 1))")]
+    InvalidCredibility(f64),
+    #[error("invalid Beta prior: alpha={alpha}, beta={beta} (both must be finite and > 0)")]
+    InvalidBetaPrior { alpha: f64, beta: f64 },
     #[error(
         "infeasible capacity cap for tier '{id}': min achievable audit rate {min_rate:.6} exceeds cap {max_rate:.6}"
     )]
@@ -1029,121 +1033,7 @@ impl LadderPolicy {
         posteriors: &[f64],
         max_tier_rates: &BTreeMap<String, f64>,
     ) -> Result<(Self, BTreeMap<String, f64>), ChowError> {
-        for &p in posteriors {
-            if !p.is_finite() || !(0.0..=1.0).contains(&p) {
-                return Err(ChowError::InvalidPosterior(p));
-            }
-        }
-        let mut cap_by_idx: Vec<Option<f64>> = vec![None; self.tiers.len()];
-        for (tid, &cap) in max_tier_rates {
-            let Some(idx) = self.tiers.iter().position(|t| &t.id == tid) else {
-                return Err(ChowError::UnknownTierId(tid.clone()));
-            };
-            if !cap.is_finite() || cap <= 0.0 || cap > 1.0 {
-                return Err(ChowError::InvalidCapacityRate {
-                    id: tid.clone(),
-                    value: cap,
-                });
-            }
-            cap_by_idx[idx] = Some(cap);
-        }
-
-        let mut surcharges = vec![0.0_f64; self.tiers.len()];
-        let build_candidate = |mus: &[f64]| -> Result<Self, ChowError> {
-            let adj_tiers: Vec<VerificationTier> = self
-                .tiers
-                .iter()
-                .enumerate()
-                .map(|(i, t)| VerificationTier {
-                    id: t.id.clone(),
-                    cost: t.cost + mus[i],
-                    fn_rate: t.fn_rate,
-                    fp_rate: t.fp_rate,
-                })
-                .collect();
-            Self::new(
-                adj_tiers,
-                self.upside,
-                self.loss,
-                self.abstain_value,
-                self.asr_prior,
-                self.min_audit_rate,
-                self.max_audit_rate,
-            )
-        };
-
-        if !posteriors.is_empty() && cap_by_idx.iter().any(Option::is_some) {
-            for _round in 0..16 {
-                let mut max_delta = 0.0_f64;
-                for idx in 0..self.tiers.len() {
-                    let Some(cap) = cap_by_idx[idx] else {
-                        continue;
-                    };
-                    let old_mu = surcharges[idx];
-                    surcharges[idx] = 0.0;
-                    let zero_pol = build_candidate(&surcharges)?;
-                    let zero_rate = zero_pol.expected_tier_rates(posteriors)?[&self.tiers[idx].id];
-                    if zero_rate <= cap + 1e-9 {
-                        max_delta = max_delta.max(old_mu.abs());
-                        continue;
-                    }
-
-                    let hi_bound = (self.upside + self.loss) * (2.0 + 1.0 / cap) + 10.0;
-                    surcharges[idx] = hi_bound;
-                    let hi_pol = build_candidate(&surcharges)?;
-                    let hi_rate = hi_pol.expected_tier_rates(posteriors)?[&self.tiers[idx].id];
-                    if hi_rate > cap + 1e-6 {
-                        return Err(ChowError::InfeasibleCapacity {
-                            id: self.tiers[idx].id.clone(),
-                            min_rate: hi_rate,
-                            max_rate: cap,
-                        });
-                    }
-
-                    let mut lo = 0.0_f64;
-                    let mut hi = hi_bound;
-                    for _ in 0..44 {
-                        let mid = 0.5 * (lo + hi);
-                        surcharges[idx] = mid;
-                        let cand = build_candidate(&surcharges)?;
-                        let r = cand.expected_tier_rates(posteriors)?[&self.tiers[idx].id];
-                        if r > cap {
-                            lo = mid;
-                        } else {
-                            hi = mid;
-                        }
-                    }
-                    surcharges[idx] = hi;
-                    max_delta = max_delta.max((hi - old_mu).abs());
-                }
-                if max_delta <= 1e-9 {
-                    break;
-                }
-            }
-        }
-
-        let final_pol = build_candidate(&surcharges)?;
-        if !posteriors.is_empty() {
-            let final_rates = final_pol.expected_tier_rates(posteriors)?;
-            for (idx, maybe_cap) in cap_by_idx.iter().enumerate() {
-                if let Some(cap) = *maybe_cap {
-                    let r = final_rates[&self.tiers[idx].id];
-                    if r > cap + 1e-5 {
-                        return Err(ChowError::InfeasibleCapacity {
-                            id: self.tiers[idx].id.clone(),
-                            min_rate: r,
-                            max_rate: cap,
-                        });
-                    }
-                }
-            }
-        }
-
-        let mut shadow_map = BTreeMap::new();
-        for (idx, t) in self.tiers.iter().enumerate() {
-            shadow_map.insert(t.id.clone(), surcharges[idx]);
-        }
-        Ok((final_pol, shadow_map))
+        CapacitySolver::new(self, max_tier_rates)?.solve(posteriors)
     }
 
     /// Return exact Smallwood–Sondik dynamic Bellman cascade regime intervals over `p in [0, 1]`.
@@ -1417,6 +1307,871 @@ impl LadderPolicy {
             min_audit_rate,
             max_audit_rate,
         )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Beta distribution machinery for the TierCalibrator: regularized
+// incomplete beta via the Lentz continued fraction (Numerical
+// Recipes betacf/betai), inverted by bisection. Std-only.
+// ---------------------------------------------------------------------------
+
+const SNAP_CAL: &[u8; 4] = b"TC01";
+
+fn beta_continued_fraction(a: f64, b: f64, x: f64) -> f64 {
+    const MAX_ITER: usize = 200;
+    const EPS: f64 = 3e-16;
+    const FPMIN: f64 = 1e-300;
+    let qab = a + b;
+    let qap = a + 1.0;
+    let qam = a - 1.0;
+    let mut c = 1.0_f64;
+    let mut d = 1.0 - qab * x / qap;
+    if d.abs() < FPMIN {
+        d = FPMIN;
+    }
+    d = 1.0 / d;
+    let mut h = d;
+    for m in 1..=MAX_ITER {
+        let m_f = m as f64;
+        let m2 = 2.0 * m_f;
+        let aa = m_f * (b - m_f) * x / ((qam + m2) * (a + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        h *= d * c;
+        let aa = -(a + m_f) * (qab + m_f) * x / ((a + m2) * (qap + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        let del = d * c;
+        h *= del;
+        if (del - 1.0).abs() < EPS {
+            break;
+        }
+    }
+    h
+}
+
+/// Lanczos approximation of `ln Gamma(x)` for `x > 0`
+/// (Numerical Recipes `gammln`, g = 7, 9 coefficients).
+fn ln_gamma(x: f64) -> f64 {
+    const COEF: [f64; 9] = [
+        0.999_999_999_999_809_9,
+        676.520_368_121_885_1,
+        -1_259.139_216_722_402_8,
+        771.323_428_777_653_1,
+        -176.615_029_162_140_6,
+        12.507_343_278_686_905,
+        -0.138_571_095_265_720_12,
+        9.984_369_578_019_572e-6,
+        1.505_632_735_149_311_6e-7,
+    ];
+    if x < 0.5 {
+        // Reflection.
+        std::f64::consts::PI.ln() - (std::f64::consts::PI * x).sin().ln() - ln_gamma(1.0 - x)
+    } else {
+        let z = x - 1.0;
+        let mut acc = COEF[0];
+        for (i, &c) in COEF.iter().enumerate().skip(1) {
+            acc += c / (z + i as f64);
+        }
+        let t = z + 7.5;
+        0.5 * (2.0 * std::f64::consts::PI).ln() + (z + 0.5) * t.ln() - t + acc.ln()
+    }
+}
+
+/// Regularized incomplete beta `I_x(a, b)` for `a, b > 0`.
+fn regularized_beta(x: f64, a: f64, b: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let bt = (ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (1.0 - x).ln()).exp();
+    if x < (a + 1.0) / (a + b + 2.0) {
+        bt * beta_continued_fraction(a, b, x) / a
+    } else {
+        1.0 - bt * beta_continued_fraction(b, a, 1.0 - x) / b
+    }
+}
+
+/// The `q`-quantile of `Beta(a, b)`, by bisection on
+/// [`regularized_beta`] down to a bracket width of 1e-14.
+/// The achievable accuracy is set by the continued
+/// fraction, about 1e-13.
+fn beta_quantile(q: f64, a: f64, b: f64) -> f64 {
+    let mut lo = 0.0_f64;
+    let mut hi = 1.0_f64;
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if regularized_beta(mid, a, b) < q {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+        if hi - lo <= 1e-14 {
+            break;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// Audited-outcome counts backing one tier's Beta posteriors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct TierBelief {
+    /// Bad items the tier was observed on (passed + failed).
+    fn_trials: u64,
+    /// Bad items the tier passed (false negatives).
+    fn_events: u64,
+    /// Good items the tier was observed on (passed + failed).
+    fp_trials: u64,
+    /// Good items the tier failed (false positives).
+    fp_events: u64,
+}
+
+/// Online Beta-Binomial calibrator for verification-tier error
+/// rates.
+///
+/// Audits reveal ground truth for sampled items. Each audited
+/// outcome updates a per-tier Beta posterior: the false-negative
+/// rate `fn_rate = P(pass | bad)` is learned from bad items, the
+/// false-positive rate `fp_rate = P(fail | good)` from good
+/// items. Rate estimates used for ladder construction are
+/// conservative upper credible bounds: each rate is read
+/// at its own posterior `credibility` quantile (default
+/// prior `Beta(1, 1)`) rather than at its posterior mean,
+/// so a tier with little audit history gets a wide,
+/// cautious bound. The two bounds are per-rate bounds,
+/// not a joint credible region. Apply the bounds to a
+/// [`LadderPolicy`] with [`TierCalibrator::apply_to`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "TierCalibratorShadow")]
+pub struct TierCalibrator {
+    credibility: f64,
+    prior_alpha: f64,
+    prior_beta: f64,
+    tiers: BTreeMap<String, TierBelief>,
+}
+
+/// Deserialization shadow for [`TierCalibrator`]: serde
+/// restores go through the same validation as
+/// [`TierCalibrator::with_prior`] plus the per-tier
+/// `events <= trials` invariant, so a crafted payload cannot
+/// construct a calibrator the constructors would reject.
+#[derive(Deserialize)]
+struct TierCalibratorShadow {
+    credibility: f64,
+    prior_alpha: f64,
+    prior_beta: f64,
+    tiers: BTreeMap<String, TierBelief>,
+}
+
+impl TryFrom<TierCalibratorShadow> for TierCalibrator {
+    type Error = String;
+
+    fn try_from(s: TierCalibratorShadow) -> Result<Self, Self::Error> {
+        let mut cal = Self::with_prior(s.credibility, s.prior_alpha, s.prior_beta)
+            .map_err(|e| e.to_string())?;
+        for (id, b) in s.tiers {
+            if b.fn_events > b.fn_trials || b.fp_events > b.fp_trials {
+                return Err(format!("tier {id}: event count exceeds trials"));
+            }
+            cal.tiers.insert(id, b);
+        }
+        Ok(cal)
+    }
+}
+
+impl TierCalibrator {
+    /// A calibrator with a uniform `Beta(1, 1)` prior and the
+    /// given credibility level for upper bounds (for example
+    /// `0.95`).
+    pub fn new(credibility: f64) -> Result<Self, ChowError> {
+        Self::with_prior(credibility, 1.0, 1.0)
+    }
+
+    /// A calibrator with a custom `Beta(alpha, beta)` prior
+    /// shared by both rates of every tier.
+    pub fn with_prior(credibility: f64, alpha: f64, beta: f64) -> Result<Self, ChowError> {
+        if !credibility.is_finite() || credibility <= 0.0 || credibility >= 1.0 {
+            return Err(ChowError::InvalidCredibility(credibility));
+        }
+        if !alpha.is_finite()
+            || alpha <= 0.0
+            || alpha > 1.0e15
+            || !beta.is_finite()
+            || beta <= 0.0
+            || beta > 1.0e15
+            || !(alpha + beta).is_finite()
+        {
+            return Err(ChowError::InvalidBetaPrior { alpha, beta });
+        }
+        Ok(Self {
+            credibility,
+            prior_alpha: alpha,
+            prior_beta: beta,
+            tiers: BTreeMap::new(),
+        })
+    }
+
+    /// The credibility level used for upper bounds.
+    pub const fn credibility(&self) -> f64 {
+        self.credibility
+    }
+
+    /// Register a tier before any outcome is recorded for it, so
+    /// its (prior-only) bounds can be queried.
+    pub fn register(&mut self, tier_id: impl Into<String>) {
+        self.tiers.entry(tier_id.into()).or_default();
+    }
+
+    /// Record one audited outcome: whether the tier passed the
+    /// item, and the item's audited ground truth (`truth_bad`).
+    /// Bad items update the false-negative posterior, good items
+    /// the false-positive posterior. Unknown tiers register on
+    /// first use.
+    pub fn record_outcome(&mut self, tier_id: &str, tier_passed: bool, truth_bad: bool) {
+        let belief = self.tiers.entry(tier_id.to_owned()).or_default();
+        // Saturating increments: a snapshot may legitimately
+        // restore counts at the u64 ceiling, and recording one
+        // more outcome must never panic on overflow.
+        if truth_bad {
+            belief.fn_trials = belief.fn_trials.saturating_add(1);
+            if tier_passed {
+                belief.fn_events = belief.fn_events.saturating_add(1);
+            }
+        } else {
+            belief.fp_trials = belief.fp_trials.saturating_add(1);
+            if !tier_passed {
+                belief.fp_events = belief.fp_events.saturating_add(1);
+            }
+        }
+    }
+
+    /// Raw counts for a tier: `(fn_trials, fn_events, fp_trials,
+    /// fp_events)`, or `None` if the tier is unknown.
+    pub fn observations(&self, tier_id: &str) -> Option<(u64, u64, u64, u64)> {
+        self.tiers
+            .get(tier_id)
+            .map(|b| (b.fn_trials, b.fn_events, b.fp_trials, b.fp_events))
+    }
+
+    fn rate_upper(&self, trials: u64, events: u64) -> f64 {
+        beta_quantile(
+            self.credibility,
+            self.prior_alpha + events as f64,
+            self.prior_beta + (trials - events) as f64,
+        )
+    }
+
+    fn rate_mean(&self, trials: u64, events: u64) -> f64 {
+        let a = self.prior_alpha + events as f64;
+        let b = self.prior_beta + (trials - events) as f64;
+        a / (a + b)
+    }
+
+    /// Conservative upper credible bound on the tier's
+    /// false-negative rate, or `None` if the tier is unknown.
+    pub fn fn_rate_upper(&self, tier_id: &str) -> Option<f64> {
+        self.tiers
+            .get(tier_id)
+            .map(|b| self.rate_upper(b.fn_trials, b.fn_events))
+    }
+
+    /// Conservative upper credible bound on the tier's
+    /// false-positive rate, or `None` if the tier is unknown.
+    pub fn fp_rate_upper(&self, tier_id: &str) -> Option<f64> {
+        self.tiers
+            .get(tier_id)
+            .map(|b| self.rate_upper(b.fp_trials, b.fp_events))
+    }
+
+    /// Posterior mean false-negative rate, or `None` if the
+    /// tier is unknown.
+    pub fn fn_rate_mean(&self, tier_id: &str) -> Option<f64> {
+        self.tiers
+            .get(tier_id)
+            .map(|b| self.rate_mean(b.fn_trials, b.fn_events))
+    }
+
+    /// Posterior mean false-positive rate, or `None` if the
+    /// tier is unknown.
+    pub fn fp_rate_mean(&self, tier_id: &str) -> Option<f64> {
+        self.tiers
+            .get(tier_id)
+            .map(|b| self.rate_mean(b.fp_trials, b.fp_events))
+    }
+
+    /// Upper credible bounds for every known tier:
+    /// `tier_id -> (fn_rate_upper, fp_rate_upper)`.
+    pub fn calibrated_rates(&self) -> BTreeMap<String, (f64, f64)> {
+        self.tiers
+            .iter()
+            .map(|(id, b)| {
+                (
+                    id.clone(),
+                    (
+                        self.rate_upper(b.fn_trials, b.fn_events),
+                        self.rate_upper(b.fp_trials, b.fp_events),
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    /// Rebuild `policy` with every known tier's `fn_rate` and
+    /// `fp_rate` replaced by its conservative upper credible
+    /// bound. Tiers the calibrator does not know keep their
+    /// nominal rates. Bounds are clamped into the tier
+    /// validation domain `(0, 1)`.
+    pub fn apply_to(&self, policy: &LadderPolicy) -> Result<LadderPolicy, ChowError> {
+        let mut tiers = Vec::with_capacity(policy.tiers().len());
+        for t in policy.tiers() {
+            let (fn_rate, fp_rate) = match self.tiers.get(&t.id) {
+                Some(b) => (
+                    clamp_rate(self.rate_upper(b.fn_trials, b.fn_events)),
+                    clamp_rate(self.rate_upper(b.fp_trials, b.fp_events)),
+                ),
+                None => (t.fn_rate, t.fp_rate),
+            };
+            tiers.push(VerificationTier::new(&t.id, t.cost, fn_rate, fp_rate)?);
+        }
+        LadderPolicy::new(
+            tiers,
+            policy.upside(),
+            policy.loss(),
+            policy.abstain_value(),
+            policy.asr_prior(),
+            policy.min_audit_rate(),
+            policy.max_audit_rate(),
+        )
+    }
+
+    /// Serialize to the binary `TC01` snapshot format.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(64);
+        buf.extend_from_slice(SNAP_CAL);
+        buf.extend_from_slice(&self.credibility.to_le_bytes());
+        buf.extend_from_slice(&self.prior_alpha.to_le_bytes());
+        buf.extend_from_slice(&self.prior_beta.to_le_bytes());
+        buf.extend_from_slice(&(self.tiers.len() as u64).to_le_bytes());
+        for (id, b) in &self.tiers {
+            let id_b = id.as_bytes();
+            buf.extend_from_slice(&(id_b.len() as u64).to_le_bytes());
+            buf.extend_from_slice(id_b);
+            buf.extend_from_slice(&b.fn_trials.to_le_bytes());
+            buf.extend_from_slice(&b.fn_events.to_le_bytes());
+            buf.extend_from_slice(&b.fp_trials.to_le_bytes());
+            buf.extend_from_slice(&b.fp_events.to_le_bytes());
+        }
+        buf
+    }
+
+    /// Restore from bytes produced by [`TierCalibrator::to_bytes`].
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChowError> {
+        if bytes.len() < 36 || &bytes[..4] != SNAP_CAL {
+            return Err(ChowError::InvalidSnapshot("bad calibrator magic header"));
+        }
+        let mut pos = 4_usize;
+        let rd_f64 = |b: &[u8], p: &mut usize| -> Result<f64, ChowError> {
+            if *p + 8 > b.len() {
+                return Err(ChowError::InvalidSnapshot("unexpected EOF"));
+            }
+            let v = f64::from_le_bytes(b[*p..*p + 8].try_into().unwrap());
+            *p += 8;
+            Ok(v)
+        };
+        let rd_u64 = |b: &[u8], p: &mut usize| -> Result<u64, ChowError> {
+            if *p + 8 > b.len() {
+                return Err(ChowError::InvalidSnapshot("unexpected EOF"));
+            }
+            let v = u64::from_le_bytes(b[*p..*p + 8].try_into().unwrap());
+            *p += 8;
+            Ok(v)
+        };
+        let credibility = rd_f64(bytes, &mut pos)?;
+        let prior_alpha = rd_f64(bytes, &mut pos)?;
+        let prior_beta = rd_f64(bytes, &mut pos)?;
+        let mut cal = Self::with_prior(credibility, prior_alpha, prior_beta)
+            .map_err(|_| ChowError::InvalidSnapshot("invalid calibrator header values"))?;
+        let n_tiers = rd_u64(bytes, &mut pos)?;
+        if n_tiers > (bytes.len() - pos) as u64 / 40 {
+            return Err(ChowError::InvalidSnapshot("tier count exceeds input"));
+        }
+        for _ in 0..n_tiers {
+            // Length check in u64 space before any cast: an
+            // unchecked `as usize` plus `pos + id_len + 32`
+            // overflows on a crafted id_len near u64::MAX.
+            let id_len_u64 = rd_u64(bytes, &mut pos)?;
+            if id_len_u64 > (bytes.len() - pos) as u64
+                || (bytes.len() - pos) - (id_len_u64 as usize) < 32
+            {
+                return Err(ChowError::InvalidSnapshot("unexpected EOF"));
+            }
+            let id_len = id_len_u64 as usize;
+            let id = String::from_utf8(bytes[pos..pos + id_len].to_vec())
+                .map_err(|_| ChowError::InvalidSnapshot("tier id is not UTF-8"))?;
+            pos += id_len;
+            let belief = TierBelief {
+                fn_trials: rd_u64(bytes, &mut pos)?,
+                fn_events: rd_u64(bytes, &mut pos)?,
+                fp_trials: rd_u64(bytes, &mut pos)?,
+                fp_events: rd_u64(bytes, &mut pos)?,
+            };
+            if belief.fn_events > belief.fn_trials || belief.fp_events > belief.fp_trials {
+                return Err(ChowError::InvalidSnapshot("event count exceeds trials"));
+            }
+            if cal.tiers.insert(id, belief).is_some() {
+                return Err(ChowError::InvalidSnapshot("duplicate tier id"));
+            }
+        }
+        if pos != bytes.len() {
+            return Err(ChowError::InvalidSnapshot("trailing bytes"));
+        }
+        Ok(cal)
+    }
+}
+
+/// Clamp a credible bound into the tier validation domain
+/// `(0, 1)`: quantiles are interior mathematically, but floating
+/// point can land exactly on an endpoint for extreme counts.
+fn clamp_rate(x: f64) -> f64 {
+    x.clamp(1e-12, 1.0 - 1e-12)
+}
+
+/// Stateful reviewer-capacity shadow-price solver.
+///
+/// [`LadderPolicy::with_capacity_shadow_prices`] is a cold
+/// one-shot solve: every call restarts each capped tier's
+/// bisection from the full `[0, hi_bound]` bracket. This solver
+/// keeps the surcharge vector and each tier's last bisection
+/// bracket between calls. The first
+/// [`CapacitySolver::solve`] (or the first after
+/// [`CapacitySolver::reset`]) runs the cold algorithm verbatim;
+/// later solves warm-start: two probes check whether the cached
+/// bracket still brackets the tier's fixed point (the common
+/// case under slow drift, so the surcharge stands), and only a
+/// bracket the drift escaped is re-bisected, locally. On a
+/// stream of slowly drifting posterior batches the warm path
+/// needs an order of magnitude fewer candidate evaluations,
+/// counted by [`CapacitySolver::evaluations`].
+#[derive(Debug, Clone)]
+pub struct CapacitySolver {
+    base: LadderPolicy,
+    cap_by_idx: Vec<Option<f64>>,
+    surcharges: Vec<f64>,
+    brackets: Vec<Option<(f64, f64)>>,
+    evaluations: u64,
+    solved_once: bool,
+}
+
+impl CapacitySolver {
+    /// Create a solver for `base` under the given per-tier rate
+    /// caps, validated exactly as
+    /// [`LadderPolicy::with_capacity_shadow_prices`] validates
+    /// them.
+    pub fn new(
+        base: &LadderPolicy,
+        max_tier_rates: &BTreeMap<String, f64>,
+    ) -> Result<Self, ChowError> {
+        let mut cap_by_idx: Vec<Option<f64>> = vec![None; base.tiers().len()];
+        for (tid, &cap) in max_tier_rates {
+            let Some(idx) = base.tiers().iter().position(|t| &t.id == tid) else {
+                return Err(ChowError::UnknownTierId(tid.clone()));
+            };
+            if !cap.is_finite() || cap <= 0.0 || cap > 1.0 {
+                return Err(ChowError::InvalidCapacityRate {
+                    id: tid.clone(),
+                    value: cap,
+                });
+            }
+            cap_by_idx[idx] = Some(cap);
+        }
+        Ok(Self {
+            base: base.clone(),
+            cap_by_idx,
+            surcharges: vec![0.0; base.tiers().len()],
+            brackets: vec![None; base.tiers().len()],
+            evaluations: 0,
+            solved_once: false,
+        })
+    }
+
+    /// Candidate rate evaluations performed so far (one
+    /// evaluation is one candidate policy build plus one
+    /// expected-tier-rate integration).
+    pub const fn evaluations(&self) -> u64 {
+        self.evaluations
+    }
+
+    /// The current surcharge vector, keyed by tier id.
+    pub fn surcharges(&self) -> BTreeMap<String, f64> {
+        self.base
+            .tiers()
+            .iter()
+            .enumerate()
+            .map(|(idx, t)| (t.id.clone(), self.surcharges[idx]))
+            .collect()
+    }
+
+    /// Forget the current surcharges: the next solve runs the
+    /// cold algorithm again. The evaluation counter keeps its
+    /// lifetime total.
+    pub fn reset(&mut self) {
+        self.surcharges = vec![0.0; self.base.tiers().len()];
+        self.brackets = vec![None; self.base.tiers().len()];
+        self.solved_once = false;
+    }
+
+    fn build_candidate(&self, mus: &[f64]) -> Result<LadderPolicy, ChowError> {
+        let adj_tiers: Vec<VerificationTier> = self
+            .base
+            .tiers()
+            .iter()
+            .enumerate()
+            .map(|(i, t)| VerificationTier {
+                id: t.id.clone(),
+                cost: t.cost + mus[i],
+                fn_rate: t.fn_rate,
+                fp_rate: t.fp_rate,
+            })
+            .collect();
+        LadderPolicy::new(
+            adj_tiers,
+            self.base.upside(),
+            self.base.loss(),
+            self.base.abstain_value(),
+            self.base.asr_prior(),
+            self.base.min_audit_rate(),
+            self.base.max_audit_rate(),
+        )
+    }
+
+    /// Build the candidate at the current surcharges and read
+    /// tier `idx`'s expected routing rate. Counts as one
+    /// evaluation.
+    fn rate_at_current(&mut self, idx: usize, posteriors: &[f64]) -> Result<f64, ChowError> {
+        let cand = self.build_candidate(&self.surcharges)?;
+        self.evaluations += 1;
+        Ok(cand.expected_tier_rates(posteriors)?[&self.base.tiers()[idx].id])
+    }
+
+    fn hi_bound(&self, cap: f64) -> f64 {
+        (self.base.upside() + self.base.loss()) * (2.0 + 1.0 / cap) + 10.0
+    }
+
+    /// Solve for minimal non-negative shadow surcharges so that
+    /// every capped tier's expected routing rate across
+    /// `posteriors` respects its cap. Returns the adjusted
+    /// policy and the surcharge map, exactly as
+    /// [`LadderPolicy::with_capacity_shadow_prices`] does.
+    ///
+    /// Two state guarantees: on error the solver's surcharges,
+    /// brackets, and warm/cold state are restored to their
+    /// pre-call values, so a failed batch never poisons later
+    /// solves (the evaluation counter keeps its lifetime
+    /// total, including the failed call's work). An empty
+    /// batch performs no solve: it returns the policy at the
+    /// current surcharges (the base policy for a fresh solver,
+    /// matching the one-shot) and leaves the state untouched.
+    pub fn solve(
+        &mut self,
+        posteriors: &[f64],
+    ) -> Result<(LadderPolicy, BTreeMap<String, f64>), ChowError> {
+        for &p in posteriors {
+            if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+                return Err(ChowError::InvalidPosterior(p));
+            }
+        }
+        let saved = (
+            self.surcharges.clone(),
+            self.brackets.clone(),
+            self.solved_once,
+        );
+        let result = self.solve_inner(posteriors);
+        if result.is_err() {
+            self.surcharges = saved.0;
+            self.brackets = saved.1;
+            self.solved_once = saved.2;
+        }
+        result
+    }
+
+    fn solve_inner(
+        &mut self,
+        posteriors: &[f64],
+    ) -> Result<(LadderPolicy, BTreeMap<String, f64>), ChowError> {
+        if !posteriors.is_empty() && self.cap_by_idx.iter().any(Option::is_some) {
+            if self.solved_once {
+                self.solve_rounds(posteriors, true)?;
+            } else {
+                self.solve_rounds(posteriors, false)?;
+            }
+        }
+        let final_pol = self.build_candidate(&self.surcharges)?;
+        if !posteriors.is_empty() {
+            self.evaluations += 1;
+            let final_rates = final_pol.expected_tier_rates(posteriors)?;
+            for (idx, maybe_cap) in self.cap_by_idx.iter().enumerate() {
+                if let Some(cap) = *maybe_cap {
+                    let r = final_rates[&self.base.tiers()[idx].id];
+                    if r > cap + 1e-5 {
+                        return Err(ChowError::InfeasibleCapacity {
+                            id: self.base.tiers()[idx].id.clone(),
+                            min_rate: r,
+                            max_rate: cap,
+                        });
+                    }
+                }
+            }
+            self.solved_once = true;
+        }
+        Ok((final_pol, self.surcharges()))
+    }
+
+    fn solve_rounds(&mut self, posteriors: &[f64], warm: bool) -> Result<(), ChowError> {
+        for _round in 0..16 {
+            let mut max_delta = 0.0_f64;
+            for idx in 0..self.base.tiers().len() {
+                let Some(cap) = self.cap_by_idx[idx] else {
+                    continue;
+                };
+                let delta = if warm {
+                    self.solve_tier_warm(idx, cap, posteriors)?
+                } else {
+                    self.solve_tier_cold(idx, cap, posteriors)?
+                };
+                max_delta = max_delta.max(delta);
+            }
+            if max_delta <= 1e-9 {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// The cold per-tier solve, transcribed from the original
+    /// one-shot algorithm: zero probe, hi-bound probe, then a
+    /// 44-step bisection of `[0, hi_bound]`.
+    fn solve_tier_cold(
+        &mut self,
+        idx: usize,
+        cap: f64,
+        posteriors: &[f64],
+    ) -> Result<f64, ChowError> {
+        let old_mu = self.surcharges[idx];
+        self.surcharges[idx] = 0.0;
+        let zero_rate = self.rate_at_current(idx, posteriors)?;
+        if zero_rate <= cap + 1e-9 {
+            self.brackets[idx] = None;
+            return Ok(old_mu.abs());
+        }
+        let hi_bound = self.hi_bound(cap);
+        self.surcharges[idx] = hi_bound;
+        let hi_rate = self.rate_at_current(idx, posteriors)?;
+        if hi_rate > cap + 1e-6 {
+            return Err(ChowError::InfeasibleCapacity {
+                id: self.base.tiers()[idx].id.clone(),
+                min_rate: hi_rate,
+                max_rate: cap,
+            });
+        }
+        let mut lo = 0.0_f64;
+        let mut hi = hi_bound;
+        for _ in 0..44 {
+            let mid = 0.5 * (lo + hi);
+            self.surcharges[idx] = mid;
+            let r = self.rate_at_current(idx, posteriors)?;
+            if r > cap {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        self.surcharges[idx] = hi;
+        self.brackets[idx] = Some((lo, hi));
+        Ok((hi - old_mu).abs())
+    }
+
+    /// Warm re-bisection tolerance: the returned policy's
+    /// rates are step functions of the surcharge, so a bracket
+    /// this wide already pins the same rates as the cold
+    /// solver's exact bisection, and the surcharge itself
+    /// agrees with the cold one well inside 1e-4.
+    const WARM_BRACKET_TOL: f64 = 5e-5;
+
+    /// Standoff below the cached bracket's lower end: the
+    /// warm surcharge stands while the fixed point stays
+    /// within `STANDOFF_FRAC` of the bracket top or
+    /// `STANDOFF_FLOOR`, whichever is larger, below the
+    /// bracket. This is the warm contract's overshoot bound
+    /// against a cold re-solve.
+    const STANDOFF_FRAC: f64 = 0.04;
+    const STANDOFF_FLOOR: f64 = 0.05;
+
+    /// Bisect `[lo, hi]` (invariant: rate at `lo` exceeds the
+    /// cap, rate at `hi` respects it) down to bracket width
+    /// `tol`. Returns the final bracket.
+    fn bisect_bracket(
+        &mut self,
+        idx: usize,
+        cap: f64,
+        posteriors: &[f64],
+        mut lo: f64,
+        mut hi: f64,
+        tol: f64,
+    ) -> Result<(f64, f64), ChowError> {
+        while hi - lo > tol {
+            let mid = 0.5 * (lo + hi);
+            if mid == lo || mid == hi {
+                // At fixed-point magnitudes above ~2.3e11 one
+                // f64 ulp exceeds the tolerance, so the bracket
+                // cannot narrow further. It is already as tight
+                // as the format allows.
+                break;
+            }
+            self.surcharges[idx] = mid;
+            let r = self.rate_at_current(idx, posteriors)?;
+            if r > cap {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Ok((lo, hi))
+    }
+
+    /// Expand upward from `start` (whose rate exceeds the cap)
+    /// by doubling until the rate respects the cap or the
+    /// hi-bound is reached, then bisect. Returns the bracket.
+    fn expand_and_bisect(
+        &mut self,
+        idx: usize,
+        cap: f64,
+        posteriors: &[f64],
+        start: f64,
+        hi_bound: f64,
+    ) -> Result<(f64, f64), ChowError> {
+        let mut lo = start;
+        let mut hi = if start > 0.0 {
+            (start * 2.0).min(hi_bound)
+        } else {
+            hi_bound / 64.0
+        };
+        loop {
+            self.surcharges[idx] = hi;
+            let r_hi = self.rate_at_current(idx, posteriors)?;
+            if r_hi <= cap {
+                break;
+            }
+            if hi >= hi_bound {
+                if r_hi > cap + 1e-6 {
+                    return Err(ChowError::InfeasibleCapacity {
+                        id: self.base.tiers()[idx].id.clone(),
+                        min_rate: r_hi,
+                        max_rate: cap,
+                    });
+                }
+                break;
+            }
+            lo = hi;
+            hi = (hi * 2.0).min(hi_bound);
+        }
+        self.bisect_bracket(idx, cap, posteriors, lo, hi, Self::WARM_BRACKET_TOL)
+    }
+
+    /// Adopt a solved bracket: the surcharge becomes its
+    /// upper end and the bracket is cached for the next
+    /// warm solve. Returns the surcharge movement.
+    fn adopt_bracket(&mut self, idx: usize, bracket: (f64, f64), old_mu: f64) -> f64 {
+        self.surcharges[idx] = bracket.1;
+        self.brackets[idx] = Some(bracket);
+        (bracket.1 - old_mu).abs()
+    }
+
+    /// The warm per-tier solve. Two probes first check the
+    /// cached bracket: if the rate at its lower end still
+    /// exceeds the cap and the rate at its upper end (the
+    /// current surcharge) still respects it, the fixed point
+    /// has not moved and the surcharge stands. Otherwise the
+    /// tier is re-solved locally: a zero probe when the batch
+    /// eased, an upward expansion when it tightened.
+    fn solve_tier_warm(
+        &mut self,
+        idx: usize,
+        cap: f64,
+        posteriors: &[f64],
+    ) -> Result<f64, ChowError> {
+        let old_mu = self.surcharges[idx];
+        let hi_bound = self.hi_bound(cap);
+        if let Some((blo, bhi)) = self.brackets[idx] {
+            let r_hi = self.rate_at_current(idx, posteriors)?;
+            if r_hi <= cap {
+                // Standoff probe: the surcharge stands while
+                // the fixed point stays within the standoff
+                // below the cached bracket, so the warm
+                // surcharge never overshoots a cold re-solve by
+                // more than the standoff.
+                let probe_lo =
+                    (blo - (Self::STANDOFF_FRAC * bhi).max(Self::STANDOFF_FLOOR)).max(0.0);
+                self.surcharges[idx] = probe_lo;
+                let r_lo = self.rate_at_current(idx, posteriors)?;
+                self.surcharges[idx] = bhi;
+                if r_lo > cap {
+                    return Ok(0.0);
+                }
+                // Eased below the standoff: descend
+                // geometrically from the probe point (the fixed
+                // point moved down by about the drift, not to
+                // zero), then bisect the narrow bracket that
+                // descent brackets.
+                let mut hi = probe_lo;
+                let mut width = (blo - probe_lo).max(1e-6);
+                let lo = loop {
+                    let cand = (hi - width).max(0.0);
+                    self.surcharges[idx] = cand;
+                    let r = self.rate_at_current(idx, posteriors)?;
+                    if r > cap {
+                        break cand;
+                    }
+                    hi = cand;
+                    if cand <= 0.0 {
+                        self.brackets[idx] = None;
+                        self.surcharges[idx] = 0.0;
+                        return Ok(old_mu);
+                    }
+                    width *= 4.0;
+                };
+                let bracket =
+                    self.bisect_bracket(idx, cap, posteriors, lo, hi, Self::WARM_BRACKET_TOL)?;
+                return Ok(self.adopt_bracket(idx, bracket, old_mu));
+            }
+            // Tightened past the bracket: expand from its top.
+            let bracket = self.expand_and_bisect(idx, cap, posteriors, bhi, hi_bound)?;
+            return Ok(self.adopt_bracket(idx, bracket, old_mu));
+        }
+        // No cached bracket: the surcharge is zero (nothing to
+        // warm-start from beyond the zero probe).
+        let r0 = self.rate_at_current(idx, posteriors)?;
+        if r0 <= cap + 1e-9 {
+            return Ok(old_mu.abs());
+        }
+        let bracket = self.expand_and_bisect(idx, cap, posteriors, 0.0, hi_bound)?;
+        Ok(self.adopt_bracket(idx, bracket, old_mu))
     }
 }
 
