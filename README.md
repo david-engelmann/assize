@@ -6,9 +6,7 @@
 
 **Costly state verification ladders and adversarial spot-audit scheduling for autonomous agent systems.**
 
-[![Crates.io](https://img.shields.io/crates/v/chow.svg?style=flat-square&logo=rust)](https://crates.io/crates/chow)
-[![PyPI](https://img.shields.io/pypi/v/chow.svg?style=flat-square&logo=python&logoColor=white)](https://pypi.org/project/chow/)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B%20(abi3)-3776AB?style=flat-square&logo=python&logoColor=white)](https://pypi.org/project/chow/)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B%20(abi3)-3776AB?style=flat-square&logo=python&logoColor=white)](./crates/chow-py/pyproject.toml)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-10B981?style=flat-square&logo=rust)](./crates/chow/src/lib.rs)
 [![License: MIT](https://img.shields.io/badge/license-MIT-F59E0B?style=flat-square)](./LICENSE)
 
@@ -98,7 +96,13 @@ Every production agent pipeline faces Townsend's (1979) **Costly State Verificat
 
 ## Live Terminal Session
 
-![chow live terminal session](./assets/demo.svg)
+![chow benchmark terminal capture](./assets/demo.svg)
+
+This image is the benchmark's real output. [`docs/demo/capture.py`](./docs/demo/capture.py) runs the command and draws what it prints, so the image can be refreshed after a change. With the virtual environment from the Python install below active, run
+
+```sh
+python docs/demo/capture.py --out assets/demo.svg --title "chow cost frontier benchmark" --shown-command "python benchmarks/bench_cost_frontier.py" -- python benchmarks/bench_cost_frontier.py
+```
 
 ---
 
@@ -159,6 +163,17 @@ decision = policy.decide(posterior=0.78, rng_seed=42)
 print(decision.regime, decision.tier_id, decision.expected_value)
 ```
 
+Output:
+
+```text
+[0.000, 0.213] -> abstain (None)
+[0.213, 0.610] -> verify (human_review)
+[0.610, 0.940] -> verify (llm_judge)
+[0.940, 0.992] -> verify (det_check)
+[0.992, 1.000] -> trust (None)
+verify llm_judge 41.01150000000001
+```
+
 ### Rust
 
 ```rust
@@ -197,6 +212,13 @@ print(policy.expected_tier_rates(posteriors))              # human tier > 20% of
 throttled, surcharges = policy.with_capacity_shadow_prices(posteriors, {"human": 0.10})
 assert throttled.expected_tier_rates(posteriors)["human"] <= 0.10 + 1e-6
 print(surcharges)  # minimal mu_k >= 0 per tier; effective cost c_k + mu_k
+```
+
+Output:
+
+```text
+{'human': 0.89, 'lint': 0.1056989247311828}
+{'human': 19.106972361877297, 'lint': 0.0}
 ```
 
 ```rust
@@ -298,13 +320,13 @@ chow audit rate: 91.15%
 | Library | Mechanism | Production Problem Solved |
 | :--- | :--- | :--- |
 | **`chow`** *(this repo)* | Costly State Verification & Bellman Cascades | Routes noisy inspection tiers & Stackelberg spot audits (`-75.0%` cost vs. static cutoff). |
-| [**`ville`**](https://github.com/david-engelmann/ville) | Anytime-Valid Betting E-Processes & A/B | Sequential evals, drift detectors & `e-BH` FDR (`-63.6%` samples, valid $\alpha \le 5\%$). |
+| [**`wald`**](https://github.com/david-engelmann/wald) | Anytime-Valid Betting E-Processes & A/B | Sequential evals, drift detectors & `e-BH` FDR (`-63.6%` samples, valid $\alpha \le 5\%$). |
 | [**`brierbook`**](https://github.com/david-engelmann/brierbook) | Cholesky Correlation LMSR & Truth Serum | Discounts correlated LLM judge clones + small-$N$ RBTS (`82.2%` vs. `63.0%` majority vote). |
 | [**`kantor`**](https://github.com/david-engelmann/kantor) | Picard Min-Cut & Shadow-Price Context Compiler | Exact DAG ancestor closures with KV-cache & spam pricing (`100.3%` util @ `19.0%` cost). |
 | [**`deror`**](https://github.com/david-engelmann/deror) | Karma Clearinghouse, Bundles & Cycle Netting | Non-monetary Gale-Shapley / Walrasian locks & deadlock swaps (`1.0 ep` p99, `0` lockouts). |
 | [**`pigou`**](https://github.com/david-engelmann/pigou) | EIP-1559 Congestion Tolls & Naor Admission | Multi-resource token base-fees & queue tolls (`0` HTTP 429 storms, live `kantor` $\lambda_t$). |
 | [**`weitzman`**](https://github.com/david-engelmann/weitzman) | Pandora's Box Optimal Sequential Search | Exact reservation-price Best-of-$N$ & DAG probing (`>55%` compute saved vs. fixed Best-of-$N$). |
-| [**`myerson`**](https://github.com/david-engelmann/myerson) | Counterfactual DAG Shapley & Agent Pruning | Order-ideal Harsanyi attribution, synergy matrices & deadweight subagent pruning. |
+| [**`harsanyi`**](https://github.com/david-engelmann/harsanyi) | Counterfactual DAG Shapley & Agent Pruning | Order-ideal Harsanyi attribution, synergy matrices & deadweight subagent pruning. |
 | [**`vickrey`**](https://github.com/david-engelmann/vickrey) | Second-Score Auctions, VCG & Escrows | Multi-attribute subagent procurement & Holmström–Laffont anti-shirking bonds. |
 | [**`kamenica`**](https://github.com/david-engelmann/kamenica) | Rational Inattention & Persuasion Auditing | Blahut–Arimoto telemetry compression & selective-disclosure sycophancy detection. |
 | [**`walras`**](https://github.com/david-engelmann/walras) | Fisher DRF & Arrow–Debreu General Equilibrium | Multi-resource Eisenberg–Gale / Leontief DRF shadow prices & 11-crate full-stack clearing. |
