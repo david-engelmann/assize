@@ -10,6 +10,7 @@ This folder documents the `chow` crate and its Python bindings. Every page names
 | [../examples/quickstart.py](../examples/quickstart.py) | The same flow through the Python bindings |
 | [../crates/chow/tests/phase1_oracles.rs](../crates/chow/tests/phase1_oracles.rs) | Tests that check the frontier, the cascade and the capacity surcharges against independent oracles |
 | [../benchmarks/bench_cost_frontier.py](../benchmarks/bench_cost_frontier.py) | The benchmark script, with recorded results in [../benchmarks/results/latest.json](../benchmarks/results/latest.json) |
+| [demo/capture.py](./demo/capture.py) | Renders a real command's output to an SVG, used for [../assets/demo.svg](../assets/demo.svg) |
 | [../CHANGELOG.md](../CHANGELOG.md) | Changes by release |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | Local checks to run before a pull request |
 

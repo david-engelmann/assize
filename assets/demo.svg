@@ -1,62 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 390" width="880" height="390" role="img" aria-label="chow live terminal recording">
-  <defs>
-    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0B0F17"/>
-      <stop offset="100%" stop-color="#111827"/>
-    </linearGradient>
-    <style>
-      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; white-space: pre; }
-      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; font-size: 12px; font-weight: 600; }
-      .cmd { animation: cmdFade 11s ease-out infinite; }
-      .cursor { animation: cursorBlink 1s steps(1) infinite; }
-      @keyframes cmdFade { 0%, 4% { opacity: 0; } 8%, 96% { opacity: 1; } 100% { opacity: 0; } }
-      @keyframes cursorBlink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
-      @keyframes line0 { 0%, 12% { opacity: 0; transform: translateY(3px); } 15%, 96% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; } }
-      @keyframes line1 { 0%, 18% { opacity: 0; transform: translateY(3px); } 21%, 96% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; } }
-      @keyframes line2 { 0%, 24% { opacity: 0; transform: translateY(3px); } 27%, 96% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; } }
-      @keyframes line3 { 0%, 30% { opacity: 0; transform: translateY(3px); } 33%, 96% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; } }
-      @keyframes line4 { 0%, 36% { opacity: 0; transform: translateY(3px); } 39%, 96% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; } }
-      @keyframes line5 { 0%, 42% { opacity: 0; transform: translateY(3px); } 45%, 96% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; } }
-      @keyframes line6 { 0%, 48% { opacity: 0; transform: translateY(3px); } 51%, 96% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; } }
-      @keyframes line7 { 0%, 54% { opacity: 0; transform: translateY(3px); } 57%, 96% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; } }
-      @keyframes line8 { 0%, 60% { opacity: 0; transform: translateY(3px); } 63%, 96% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; } }
-      @keyframes line9 { 0%, 66% { opacity: 0; transform: translateY(3px); } 69%, 96% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; } }
-      .l0 { animation: line0 11s ease-out infinite; }
-      .l1 { animation: line1 11s ease-out infinite; }
-      .l2 { animation: line2 11s ease-out infinite; }
-      .l3 { animation: line3 11s ease-out infinite; }
-      .l4 { animation: line4 11s ease-out infinite; }
-      .l5 { animation: line5 11s ease-out infinite; }
-      .l6 { animation: line6 11s ease-out infinite; }
-      .l7 { animation: line7 11s ease-out infinite; }
-      .l8 { animation: line8 11s ease-out infinite; }
-      .l9 { animation: line9 11s ease-out infinite; }
-    </style>
-  </defs>
-  <rect width="880" height="390" rx="14" fill="url(#bgGrad)" stroke="#1E293B" stroke-width="1.5"/>
-  <rect width="880" height="40" rx="14" fill="#0F172A"/>
-  <rect y="28" width="880" height="12" fill="#0F172A"/>
-  <line x1="0" y1="40" x2="880" y2="40" stroke="#1E293B" stroke-width="1"/>
-  <circle cx="22" cy="20" r="6" fill="#EF4444"/>
-  <circle cx="42" cy="20" r="6" fill="#F59E0B"/>
-  <circle cx="62" cy="20" r="6" fill="#10B981"/>
-  <text x="440" y="24" text-anchor="middle" fill="#94A3B8" class="title">chow — Rust + PyO3 (abi3) Release Benchmark</text>
-  <rect x="758" y="10" width="104" height="20" rx="10" fill="#1E293B"/>
-  <text x="810" y="24" text-anchor="middle" fill="#10B981" class="mono" style="font-size:11px;font-weight:700;">RUST 1.99</text>
-
-  <text x="28" y="72" fill="#10B981" class="mono" style="font-weight:700;">❯</text>
-  <text x="46" y="72" fill="#F8FAFC" class="mono cmd">python benchmarks/bench_cost_frontier.py</text>
-
-  <g>
-    <text x="28" y="104" fill="#E2E8F0" class="mono l0">chow Cost-Frontier Benchmark (N = 10,000, 11% adversarial failure tail)</text>
-    <text x="28" y="126" fill="#94A3B8" class="mono l1">Regimes  : [0,.213] abstain | [.213,.610] human | [.610,.940] judge | [.940,.992] det</text>
-    <text x="28" y="148" fill="#334155" class="mono l2">------------------------------------------------------------------------------</text>
-    <text x="28" y="170" fill="#CBD5E1" class="mono l3">Policy                  Verif Spend   Exploit Loss     Total Cost    Net Utility</text>
-    <text x="28" y="192" fill="#334155" class="mono l4">------------------------------------------------------------------------------</text>
-    <text x="28" y="214" fill="#10B981" class="mono l5">chow (ladder)            47871.90       56960.00      104831.90     +294528.10</text>
-    <text x="28" y="236" fill="#F87171" class="mono l6">static &gt;= 0.85                 0.00      419520.00      419520.00     -150810.00</text>
-    <text x="28" y="258" fill="#93C5FD" class="mono l7">verify-all (human)        125000.00        7360.00      132360.00     +277465.00</text>
-    <text x="28" y="280" fill="#334155" class="mono l8">------------------------------------------------------------------------------</text>
-    <text x="28" y="302" fill="#6EE7B7" class="mono l9">✓ Total cost reduced 75.0% vs static cutoff and 20.8% vs verify-all</text>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="730" height="368" viewBox="0 0 730 368" role="img" aria-label="chow cost frontier benchmark">
+<style>.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;white-space:pre}.t{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:12px;font-weight:600}</style>
+<rect width="730" height="368" rx="10" fill="#0B0F17"/>
+<rect width="730" height="36" rx="10" fill="#1F2937"/>
+<rect y="26" width="730" height="10" fill="#1F2937"/>
+<circle cx="20" cy="18" r="6" fill="#EF4444"/>
+<circle cx="40" cy="18" r="6" fill="#F59E0B"/>
+<circle cx="60" cy="18" r="6" fill="#10B981"/>
+<text x="365" y="22" text-anchor="middle" fill="#94A3B8" class="t">chow cost frontier benchmark</text>
+<text x="24" y="64" fill="#F8FAFC" class="m"><tspan fill="#10B981">$ </tspan>python benchmarks/bench_cost_frontier.py</text>
+<text x="24" y="84" fill="#CBD5E1" class="m">chow Cost-Frontier Benchmark (N = 10,000, 11% adversarial failure tail)</text>
+<text x="24" y="104" fill="#CBD5E1" class="m">Frontier regimes : abstain:[0.000,0.213], verify(human_review):[0.213,0.610],</text>
+<text x="24" y="124" fill="#CBD5E1" class="m">  verify(llm_judge):[0.610,0.940], verify(det_check):[0.940,0.992], trust:[0.992,1.000]</text>
+<text x="24" y="144" fill="#CBD5E1" class="m">Runtime          : 0.73 ms</text>
+<text x="24" y="164" fill="#CBD5E1" class="m">Wall time        : 18.01 ms (incl. baselines &amp; data generation)</text>
+<text x="24" y="184" fill="#CBD5E1" class="m">------------------------------------------------------------------------------</text>
+<text x="24" y="204" fill="#CBD5E1" class="m">Policy                  Verif Spend   Exploit Loss     Total Cost    Net Utility</text>
+<text x="24" y="224" fill="#CBD5E1" class="m">------------------------------------------------------------------------------</text>
+<text x="24" y="244" fill="#CBD5E1" class="m">chow (ladder)              47871.90       56960.00      104831.90      294528.10</text>
+<text x="24" y="264" fill="#CBD5E1" class="m">static &gt;= 0.85                 0.00      419520.00      419520.00     -150810.00</text>
+<text x="24" y="284" fill="#CBD5E1" class="m">verify-all (human)        125000.00        7360.00      132360.00      277465.00</text>
+<text x="24" y="304" fill="#CBD5E1" class="m">------------------------------------------------------------------------------</text>
+<text x="24" y="324" fill="#CBD5E1" class="m">chow audit rate: 91.15%</text>
 </svg>
