@@ -1,6 +1,6 @@
 <div align="center">
 
-![chow, costly state verification and audit scheduler](./assets/banner.jpg)
+![chow, costly state verification and audit scheduler](./assets/banner.svg)
 
 # chow
 
