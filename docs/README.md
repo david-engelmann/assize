@@ -14,6 +14,7 @@ This folder documents the `chow` crate and its Python bindings. Every page names
 | [../examples/calibration.py](../examples/calibration.py) | `TierCalibrator` learning a judge tier's error rates from audited outcomes and rebuilding the ladder |
 | [../examples/capacity_stream.py](../examples/capacity_stream.py) | One `CapacitySolver` kept across drifting batches against a fresh solve per batch |
 | [../examples/environment_replay.py](../examples/environment_replay.py) | `evaluate_frontier` against `evaluate_frontier_in_environment` when the believed judge error rate is wrong |
+| [../examples/policy_vs_baselines.py](../examples/policy_vs_baselines.py) | The ladder against the static cutoff and verify-all baselines, and the frontier lines, explained in [../examples/README.md](../examples/README.md#the-ladder-against-simple-rules) |
 | [../crates/chow/tests/phase1_oracles.rs](../crates/chow/tests/phase1_oracles.rs) | Tests that check the frontier, the cascade and the capacity surcharges against independent oracles |
 | [../benchmarks/bench_cost_frontier.py](../benchmarks/bench_cost_frontier.py) | The benchmark script, with recorded results in [../benchmarks/results/latest.json](../benchmarks/results/latest.json) |
 | [../benchmarks/bench_capacity_stream.py](../benchmarks/bench_capacity_stream.py) | The warm versus cold `CapacitySolver` stream benchmark, with recorded results in [../benchmarks/results/stream_latest.json](../benchmarks/results/stream_latest.json) |
