@@ -1,0 +1,27 @@
+{
+  "bench_script": "benchmarks/bench_capacity_stream.py",
+  "caps": {
+    "human_audit": 0.2,
+    "judge_panel": 0.45
+  },
+  "cold_evaluations": 2850,
+  "cold_wall_ms_min_of_3": 101.95,
+  "evaluation_ratio": 11.26,
+  "machine": {
+    "cpu": "x86_64",
+    "loadavg": [
+      32.12,
+      27.61,
+      24.41
+    ],
+    "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3",
+    "rustc": "rustc 1.91.1 (ed61e7d7e 2025-11-07)"
+  },
+  "measured_at_parent_sha": "e5d2f51",
+  "repo": "chow",
+  "steps": 30,
+  "version": "0.4.0",
+  "warm_evaluations": 253,
+  "warm_wall_ms_min_of_3": 4.51
+}

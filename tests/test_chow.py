@@ -5,7 +5,7 @@ import pickle
 import pytest
 
 import chow
-from chow import LadderPolicy, VerificationTier
+from chow import CapacitySolver, LadderPolicy, TierCalibrator, VerificationTier
 
 
 def test_chow_threshold_and_perfect_verifier_boundaries() -> None:
@@ -258,12 +258,14 @@ def test_capacity_shadow_prices_and_expected_rates() -> None:
 
 def test_public_exports() -> None:
     assert set(chow.__all__) == {
+        "CapacitySolver",
         "CascadeDecision",
         "Decision",
         "FrontierReport",
         "LadderPolicy",
         "PolicyFrontier",
         "RegimeInterval",
+        "TierCalibrator",
         "VerificationTier",
     }
 
@@ -293,3 +295,83 @@ def test_phase1_frontier_argmax_and_cascade_python() -> None:
         assert math.isclose(seg.intercept + seg.slope * p, want, abs_tol=1e-9)
         cseg = next(s for s in cascade.intervals if s.p_low <= p < s.p_high or (p == 1.0 and s.p_high == 1.0))
         assert cseg.intercept + cseg.slope * p >= want - 1e-9
+
+
+def test_tier_calibrator_bounds_and_apply_to() -> None:
+    cal = TierCalibrator(0.95)
+    cal.register("judge_panel")
+    # Prior-only bound for Beta(1, 1) at 0.95 is 0.95 itself.
+    assert cal.fn_rate_upper("judge_panel") == pytest.approx(0.95, abs=1e-9)
+    assert cal.fn_rate_upper("ghost") is None
+    # 30 passes in 100 bad items, 10 fails in 100 good items.
+    for i in range(100):
+        cal.record_outcome("judge_panel", i < 30, True)
+        cal.record_outcome("judge_panel", i >= 10, False)
+    assert cal.observations("judge_panel") == (100, 30, 100, 10)
+    fn_up = cal.fn_rate_upper("judge_panel")
+    assert fn_up is not None and 0.30 < fn_up < 0.45
+    assert cal.fn_rate_mean("judge_panel") == pytest.approx(31 / 102, abs=1e-9)
+
+    tiers = [
+        VerificationTier("lint", cost=1.0, fn_rate=0.30, fp_rate=0.05),
+        VerificationTier("judge_panel", cost=12.5, fn_rate=0.08, fp_rate=0.02),
+    ]
+    pol = LadderPolicy(tiers, upside=100.0, loss=400.0, asr_prior=0.11)
+    applied = cal.apply_to(pol)
+    judge = applied.tiers[1]
+    assert judge.fn_rate == pytest.approx(fn_up, abs=1e-9)
+    assert applied.tiers[0].fn_rate == 0.30  # unknown to the calibrator
+
+    # Snapshot roundtrip.
+    restored = TierCalibrator.from_bytes(cal.to_bytes())
+    assert restored.observations("judge_panel") == (100, 30, 100, 10)
+    assert restored.fn_rate_upper("judge_panel") == pytest.approx(fn_up, abs=1e-12)
+    with pytest.raises(ValueError):
+        TierCalibrator(1.0)
+    with pytest.raises(ValueError):
+        TierCalibrator(0.95, prior_alpha=0.0)
+
+
+def test_capacity_solver_warm_stream_matches_cold() -> None:
+    tiers = [
+        VerificationTier("lint", cost=1.0, fn_rate=0.30, fp_rate=0.05),
+        VerificationTier("judge_panel", cost=12.5, fn_rate=0.08, fp_rate=0.02),
+        VerificationTier("human_audit", cost=40.0, fn_rate=0.01, fp_rate=0.005),
+    ]
+    pol = LadderPolicy(
+        tiers, upside=100.0, loss=400.0, abstain_value=0.0,
+        asr_prior=0.11, min_audit_rate=0.02, max_audit_rate=0.35,
+    )
+    caps = {"judge_panel": 0.45, "human_audit": 0.20}
+
+    # Rolling window, SplitMix64 stream identical in spirit to
+    # the Rust oracle: 5% turnover, centre drift +0.006.
+    state = 0x777
+
+    def rnd() -> float:
+        nonlocal state
+        state = (state + 0x9E3779B97F4A7C15) % (1 << 64)
+        z = state
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) % (1 << 64)
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) % (1 << 64)
+        return ((z ^ (z >> 31)) >> 11) / float(1 << 53)
+
+    centre = 0.50
+    pool = [min(1.0, max(0.0, centre + (rnd() - 0.5) * 0.55)) for _ in range(400)]
+    warm = CapacitySolver(pol, caps)
+    cold_evals = 0
+    for _ in range(12):
+        centre += 0.006
+        pool = pool[20:] + [
+            min(1.0, max(0.0, centre + (rnd() - 0.5) * 0.55)) for _ in range(20)
+        ]
+        cold = CapacitySolver(pol, caps)
+        cold_pol, cold_mu = cold.solve(pool)
+        cold_evals += cold.evaluations
+        warm_pol, warm_mu = warm.solve(pool)
+        for tid, cap in caps.items():
+            assert warm_pol.expected_tier_rates(pool)[tid] <= cap + 1e-5
+            assert warm_mu[tid] >= cold_mu[tid] - 1e-9
+    assert warm.evaluations * 5 < cold_evals
+    warm.reset()
+    assert all(v == 0.0 for v in warm.surcharges().values())

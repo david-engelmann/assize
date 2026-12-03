@@ -195,6 +195,35 @@ fn main() -> Result<(), chow::ChowError> {
 }
 ```
 
+### New in v0.4.0: Tier Calibration and the Warm-Started Capacity Solver
+
+The nominal `fn_rate` and `fp_rate` on a tier are claims. `TierCalibrator` replaces them with measurements: every audited outcome updates a per-tier Beta posterior (false negatives learned from bad items, false positives from good ones), and the rate used for ladder construction is the conservative upper credible bound, the posterior quantile at the calibrator's credibility level. A tier with little audit history is trusted at its pessimistic bound, never at an optimistic point estimate.
+
+```python
+from chow import TierCalibrator
+
+cal = TierCalibrator(0.95)  # 95% upper credible bounds, Beta(1, 1) prior
+audit_log = [(True, False), (False, True), (True, True)]  # (tier_passed, truth_bad) samples
+for passed, truth_bad in audit_log:  # sampled items with known ground truth
+    cal.record_outcome("judge_panel", passed, truth_bad)
+print(cal.fn_rate_upper("judge_panel"))  # conservative bound, not the mean
+calibrated_policy = cal.apply_to(policy)  # tiers rebuilt at their bounds
+```
+
+`CapacitySolver` is the stateful form of the shadow-price solve below. The one-shot call restarts every capped tier's bisection from the full bracket on every batch. The solver keeps the surcharge vector and each tier's last bracket between calls, probes whether the bracket still brackets the fixed point, and re-bisects only the bracket the drift escaped. Its warm contract is feasibility with bounded conservatism: returned rates always respect the caps, surcharges never undershoot a cold re-solve, and they overshoot it by at most a small standoff (4% of the surcharge plus 0.05). On the rolling-window stream in `benchmarks/bench_capacity_stream.py` (400 posteriors, 5% turnover per step, 30 steps), the warm solver needs **253 candidate evaluations against the cold solve's 2,850 (11.3x fewer)**, and 4.51 ms against 101.95 ms of wall time (min of 3, this bench's machine block has the details). `solver.evaluations` exposes the count, and `reset()` restores cold behaviour.
+
+```rust
+use chow::CapacitySolver;
+
+let mut solver = CapacitySolver::new(&policy, &caps).unwrap();
+for batch in &stream {
+    let (throttled, mu) = solver.solve(batch).unwrap();  // warm after the first batch
+}
+println!("evaluations: {}", solver.evaluations());
+```
+
+---
+
 ### New in v0.3.0: Reviewer-Capacity Shadow Prices
 
 ```python
@@ -287,6 +316,8 @@ Consider binary latent state $Y \in \{0, 1\}$ ($1$ = valid, $0$ = failure) with 
 | `policy.evaluate_frontier` | `(posteriors, outcomes, seeds, static_cutoff=0.85) -> FrontierReport` | Counterfactual simulation vs. static cutoff and verify-all baselines (`to_bytes` / `from_bytes` / `pickle` supported). |
 | `policy.expected_tier_rates` | `(posteriors) -> dict[str, float]` | Expected fraction of traffic routed to each tier (Verify + expected spot audits). |
 | `policy.with_capacity_shadow_prices` | `(posteriors, max_tier_rates) -> tuple[LadderPolicy, dict[str, float]]` | Minimal reviewer-capacity surcharges $\mu_k$ so capped tiers respect throughput limits. |
+| `TierCalibrator(credibility)` | `record_outcome(tier_id, passed, truth_bad)`, `fn_rate_upper`, `fp_rate_upper`, `apply_to(policy)` | Online Beta-Binomial posteriors on tier error rates from audited outcomes, read as conservative upper credible bounds. |
+| `CapacitySolver(policy, caps)` | `solve(posteriors) -> tuple[LadderPolicy, dict[str, float]]`, `evaluations`, `reset()` | Warm-started shadow-price solver that keeps surcharges and brackets between batches. |
 
 ---
 
@@ -308,7 +339,7 @@ chow audit rate: 91.15%
 ```
 
 <!-- bench-provenance:start -->
-> **Library time:** median **1.70 ms** (IQR 1.64–7.13 ms) over 5 runs · wall time 83.31 ms · Apple M3 Max · rustc 1.99.1 (58cf8f9c3 2026-10-13) (Homebrew) · Python 3.12.7 · outcome lines verified identical across all runs · [raw results](./benchmarks/results/latest.json)
+> **Library time:** median **5.69 ms** (IQR 4.81 to 47.93 ms, the wide upper quartile is this shared bench VM under load) over 5 runs · wall time 183.60 ms · Linux x86_64 VM · rustc 1.91.1 · Python 3.12.3 · outcome lines verified identical across all runs · [raw results](./benchmarks/results/latest.json)
 <!-- bench-provenance:end -->
 
 ---
