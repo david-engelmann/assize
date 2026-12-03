@@ -41,58 +41,85 @@ const SNAP_CHOW: &[u8; 4] = b"AS02";
 #[derive(Debug, Clone, PartialEq, Error)]
 pub enum ChowError {
     #[error("tier id must be non-empty")]
+    /// A tier id is empty or only whitespace.
     EmptyTierId,
     #[error("duplicate tier id: {0}")]
+    /// Two tiers share this id.
     DuplicateTierId(String),
     #[error("unknown tier id: '{0}'")]
+    /// This id does not name one of the policy's tiers.
     UnknownTierId(String),
     #[error("invalid cost for tier '{id}': {value} (must be finite and > 0)")]
+    /// Tier `id` has a cost `value` that is not finite and positive.
     InvalidTierCost { id: String, value: f64 },
     #[error("invalid fn_rate for tier '{id}': {value} (must be finite and in [0, 1))")]
+    /// Tier `id` has an `fn_rate` `value` outside `[0, 1)`.
     InvalidFnRate { id: String, value: f64 },
     #[error("invalid fp_rate for tier '{id}': {value} (must be finite and in [0, 1))")]
+    /// Tier `id` has an `fp_rate` `value` outside `[0, 1)`.
     InvalidFpRate { id: String, value: f64 },
     #[error("invalid upside: {0} (must be finite and > 0)")]
+    /// `upside` is not finite and positive. Holds the value.
     InvalidUpside(f64),
     #[error("invalid loss: {0} (must be finite and > 0)")]
+    /// `loss` is not finite and positive. Holds the value.
     InvalidLoss(f64),
     #[error("invalid abstain_value: {0} (must be finite)")]
+    /// `abstain_value` is NaN or infinite. Holds the value.
     InvalidAbstainValue(f64),
     #[error("invalid asr_prior: {0} (must be finite and in [0, 1))")]
+    /// `asr_prior` is outside `[0, 1)` or not finite. Holds the value.
     InvalidAsrPrior(f64),
     #[error("invalid audit rate bounds: min={min}, max={max} (must satisfy 0 <= min <= max <= 1)")]
+    /// The audit rate bounds do not satisfy `0 <= min <= max <= 1`.
     InvalidAuditRateBounds { min: f64, max: f64 },
     #[error("invalid posterior probability: {0} (must be finite and in [0, 1])")]
+    /// A posterior is outside `[0, 1]` or not finite. Holds the value.
     InvalidPosterior(f64),
     #[error("invalid static cutoff: {0} (must be finite and in [0, 1])")]
+    /// `static_cutoff` is outside `[0, 1]` or not finite. Holds the value.
     InvalidStaticCutoff(f64),
     #[error("invalid outcome at index {index}: {value} (must be 0 or 1)")]
+    /// The outcome at `index` is `value`, which is not 0 or 1.
     InvalidOutcome { index: usize, value: u8 },
     #[error("invalid Stackelberg parameters: {0}")]
+    /// The Stackelberg inputs are invalid, or the policy has no tiers. Holds the reason.
     InvalidStackelbergParams(&'static str),
     #[error("invalid max audit rate for tier '{id}': {value} (must be finite and in (0, 1])")]
+    /// The audit rate cap for tier `id` is outside `(0, 1]`.
     InvalidCapacityRate { id: String, value: f64 },
     #[error("invalid credibility level: {0} (must be finite and in (0, 1))")]
+    /// The credibility level is outside `(0, 1)`. Holds the value.
     InvalidCredibility(f64),
     #[error("invalid Beta prior: alpha={alpha}, beta={beta} (both must be finite and > 0)")]
+    /// The Beta prior needs `alpha` and `beta` both finite and positive.
     InvalidBetaPrior { alpha: f64, beta: f64 },
     #[error(
         "infeasible capacity cap for tier '{id}': min achievable audit rate {min_rate:.6} exceeds cap {max_rate:.6}"
     )]
+    /// No schedule meets the audit rate cap for tier `id`. The lowest rate it can reach is `min_rate`, above the cap `max_rate`.
     InfeasibleCapacity {
+        /// The tier whose cap cannot be met.
         id: String,
+        /// Lowest audit rate the tier can reach.
         min_rate: f64,
+        /// The cap requested for the tier.
         max_rate: f64,
     },
     #[error(
         "mismatched input slice lengths: posteriors={posteriors}, outcomes={outcomes}, seeds={seeds}"
     )]
+    /// The input lists have different lengths.
     LengthMismatch {
+        /// Number of posteriors given.
         posteriors: usize,
+        /// Number of outcomes given. Calls that take no outcomes report the posterior count here.
         outcomes: usize,
+        /// Number of seeds given.
         seeds: usize,
     },
     #[error("invalid or corrupted binary snapshot: {0}")]
+    /// A binary snapshot passed to `from_bytes` could not be decoded or is inconsistent. Holds the reason.
     InvalidSnapshot(&'static str),
 }
 
@@ -100,14 +127,19 @@ pub enum ChowError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Regime {
+    /// Decline the action and take `abstain_value`.
     Abstain,
+    /// Send the action to a verification tier and act on its result.
     Verify,
+    /// Trust the action, with this draw sending it to the cheapest tier as a random audit.
     SpotAudit,
+    /// Accept the action without verification.
     Trust,
 }
 
 impl Regime {
     #[must_use]
+    /// The regime's name as used in Python, such as `spot_audit`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Abstain => "abstain",
@@ -152,9 +184,13 @@ impl NeumaierSum {
 /// A noisy, costly verification tier in an inspection ladder.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VerificationTier {
+    /// Unique, non-empty tier id.
     pub id: String,
+    /// Cost of running this tier once, finite and `> 0`.
     pub cost: f64,
+    /// Probability that an invalid action passes this tier, in `[0, 1)`.
     pub fn_rate: f64,
+    /// Probability that a valid action fails this tier, in `[0, 1)`.
     pub fp_rate: f64,
 }
 
@@ -205,63 +241,101 @@ impl VerificationTier {
 /// Realized single-shot or spot-audit decision returned by [`LadderPolicy::decide`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Decision {
+    /// The chosen regime.
     pub regime: Regime,
+    /// The tier used, or `None` for abstain and trust.
     pub tier_id: Option<String>,
+    /// Whether this trust decision was drawn as a spot audit.
     pub is_spot_audit: bool,
+    /// Probability of sending the action to a tier. 1 for verify, 0 for abstain, and the spot-audit probability for trust and spot audits.
     pub audit_probability: f64,
+    /// Expected value of the chosen regime at the posterior.
     pub expected_value: f64,
+    /// Expected loss from accepting an invalid action under the chosen regime.
     pub expected_residual_loss: f64,
 }
 
 /// Dynamic multi-stage Bellman cascade routing decision returned by [`LadderPolicy::decide_cascade`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CascadeDecision {
+    /// The chosen regime.
     pub regime: Regime,
+    /// The first tier used, or `None` when the regime is not verify.
     pub tier_id: Option<String>,
+    /// Expected value of the cascade at the posterior.
     pub expected_value: f64,
+    /// How much the cascade's expected value exceeds the single-shot one, never below 0.
     pub single_shot_gain: f64,
+    /// Posterior after a pass at `tier_id`, when the regime is verify.
     pub pass_posterior: Option<f64>,
+    /// Posterior after a fail at `tier_id`, when the regime is verify.
     pub fail_posterior: Option<f64>,
+    /// Regime to take after a pass, when the regime is verify.
     pub pass_next_regime: Option<Regime>,
+    /// Tier to use after a pass, when that next regime is verify.
     pub pass_next_tier_id: Option<String>,
+    /// Regime to take after a fail, when the regime is verify.
     pub fail_next_regime: Option<Regime>,
+    /// Tier to use after a fail, when that next regime is verify.
     pub fail_next_tier_id: Option<String>,
 }
 
 /// One exact affine segment on an upper-envelope policy frontier over `p in [0, 1]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RegimeInterval {
+    /// Lower end of the interval.
     pub p_low: f64,
+    /// Upper end of the interval.
     pub p_high: f64,
+    /// The regime chosen on this interval.
     pub regime: Regime,
+    /// The tier used on this interval, if any.
     pub tier_id: Option<String>,
+    /// Expected value at `p = 0` of this interval's line.
     pub intercept: f64,
+    /// Slope of this interval's line, so the expected value is `intercept + slope * p`.
     pub slope: f64,
 }
 
 /// Exact piecewise-linear regime decomposition over `p in [0, 1]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PolicyFrontier {
+    /// Intervals covering `[0, 1]` in increasing `p`.
     pub intervals: Vec<RegimeInterval>,
+    /// The `p_low` of every interval after the first.
     pub breakpoints: Vec<f64>,
+    /// Posterior above which trusting with no tier beats abstaining.
     pub chow_threshold: f64,
 }
 
 /// Comparative realized simulation summary from [`LadderPolicy::evaluate_frontier`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FrontierReport {
+    /// Number of actions replayed.
     pub n_decisions: usize,
+    /// Total tier cost paid by the policy.
     pub verification_spend: f64,
+    /// Total loss from invalid actions the policy accepted.
     pub exploit_loss: f64,
+    /// `verification_spend` plus `exploit_loss`.
     pub total_cost: f64,
+    /// Sum of realized payoffs: `upside` for each accepted valid action, minus `loss` for each accepted invalid one, `abstain_value` for each abstention, minus tier costs.
     pub net_utility: f64,
+    /// Share of actions the policy sent to any tier.
     pub audit_rate: f64,
+    /// Exploit loss of the static cutoff baseline, which trusts when `p >= static_cutoff` and abstains otherwise.
     pub static_exploit_loss: f64,
+    /// Total cost of the static baseline. It pays for no tiers.
     pub static_total_cost: f64,
+    /// Net utility of the static baseline.
     pub static_net_utility: f64,
+    /// Tier cost of the verify-all baseline, which sends every action to the tier with the lowest `fn_rate`.
     pub verify_all_spend: f64,
+    /// Exploit loss of the verify-all baseline.
     pub verify_all_exploit_loss: f64,
+    /// Total cost of the verify-all baseline.
     pub verify_all_total_cost: f64,
+    /// Net utility of the verify-all baseline.
     pub verify_all_net_utility: f64,
 }
 
@@ -646,36 +720,43 @@ impl LadderPolicy {
     }
 
     #[must_use]
+    /// The policy's tiers, in list order.
     pub fn tiers(&self) -> &[VerificationTier] {
         &self.tiers
     }
 
     #[must_use]
+    /// Value of accepting a valid action.
     pub const fn upside(&self) -> f64 {
         self.upside
     }
 
     #[must_use]
+    /// Loss from accepting an invalid action.
     pub const fn loss(&self) -> f64 {
         self.loss
     }
 
     #[must_use]
+    /// Value of declining an action.
     pub const fn abstain_value(&self) -> f64 {
         self.abstain_value
     }
 
     #[must_use]
+    /// The `asr_prior` the policy was built with, which scales the spot-audit probability.
     pub const fn asr_prior(&self) -> f64 {
         self.asr_prior
     }
 
     #[must_use]
+    /// Lower clamp on the spot-audit probability.
     pub const fn min_audit_rate(&self) -> f64 {
         self.min_audit_rate
     }
 
     #[must_use]
+    /// Upper clamp on the spot-audit probability.
     pub const fn max_audit_rate(&self) -> f64 {
         self.max_audit_rate
     }

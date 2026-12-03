@@ -393,7 +393,7 @@ chow audit rate: 91.15%
 ```
 
 <!-- bench-provenance:start -->
-> **Library time:** median **1.70 ms** (IQR 1.64–7.13 ms) over 5 runs · wall time 83.31 ms · Apple M3 Max · rustc 1.99.1 (58cf8f9c3 2026-10-13) (Homebrew) · Python 3.12.7 · outcome lines verified identical across all runs · [raw results](./benchmarks/results/latest.json)
+> **Library time:** median **1.70 ms** (IQR 1.64 to 7.13 ms) over 5 runs · wall time 83.31 ms · Apple M3 Max · rustc 1.99.1 (58cf8f9c3 2026-10-13) (Homebrew) · Python 3.12.7 · outcome lines verified identical across all runs · [raw results](./benchmarks/results/latest.json)
 <!-- bench-provenance:end -->
 
 ---
