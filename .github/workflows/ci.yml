@@ -28,7 +28,7 @@ jobs:
       - name: Check WebAssembly target compatibility
         run: cargo check -p chow --target wasm32-unknown-unknown
       - name: Build Rustdoc without warnings
-        run: cargo doc --no-deps -p chow
+        run: cargo doc --workspace --no-deps
       - name: Run Rust unit & doc tests
         run: cargo test --workspace
       - name: Run Rust quickstart example

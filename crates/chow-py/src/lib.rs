@@ -1,3 +1,6 @@
+#![warn(missing_docs)]
+//! Python bindings for the `chow` costly state verification and spot-audit scheduler.
+
 use chow::{
     CapacitySolver as CoreCapacitySolver, CascadeDecision as CoreCascadeDecision, ChowError,
     Decision as CoreDecision, FrontierReport as CoreFrontierReport,
@@ -20,6 +23,7 @@ fn check_u64_seed(seed: i128) -> PyResult<u64> {
         .map_err(|_| PyValueError::new_err(format!("rng_seed out of u64 range: {seed}")))
 }
 
+/// One inspection tier with its cost and false-negative / false-positive rates.
 #[pyclass(name = "VerificationTier", module = "chow", frozen, from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyVerificationTier {
@@ -63,6 +67,7 @@ impl PyVerificationTier {
     }
 }
 
+/// Single-shot routing decision returned by `LadderPolicy.decide`.
 #[pyclass(name = "Decision", module = "chow", frozen, from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyDecision {
@@ -114,6 +119,7 @@ impl PyDecision {
     }
 }
 
+/// Multi-stage Bellman cascade routing decision returned by `LadderPolicy.decide_cascade`.
 #[pyclass(name = "CascadeDecision", module = "chow", frozen, from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyCascadeDecision {
@@ -183,6 +189,7 @@ impl PyCascadeDecision {
     }
 }
 
+/// One affine expected-value segment of a `PolicyFrontier` over `p in [0, 1]`.
 #[pyclass(name = "RegimeInterval", module = "chow", frozen, from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyRegimeInterval {
@@ -232,6 +239,7 @@ impl PyRegimeInterval {
     }
 }
 
+/// Exact piecewise-linear upper-envelope frontier returned by `thresholds` or `cascade_thresholds`.
 #[pyclass(name = "PolicyFrontier", module = "chow", frozen, from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyPolicyFrontier {
@@ -270,6 +278,7 @@ impl PyPolicyFrontier {
     }
 }
 
+/// Counterfactual replay summary comparing the ladder against static-cutoff and verify-all baselines.
 #[pyclass(name = "FrontierReport", module = "chow", frozen, from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyFrontierReport {
@@ -354,6 +363,7 @@ impl PyFrontierReport {
     }
 }
 
+/// Multi-tier costly verification, Bellman cascade, and spot-audit policy.
 #[pyclass(name = "LadderPolicy", module = "chow", frozen, from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyLadderPolicy {
@@ -595,6 +605,7 @@ impl PyLadderPolicy {
     }
 }
 
+/// Online Beta-Binomial calibrator for inspection tier error rates.
 #[pyclass(name = "TierCalibrator", module = "chow", from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyTierCalibrator {
@@ -668,6 +679,7 @@ impl PyTierCalibrator {
     }
 }
 
+/// Warm-started reviewer-capacity surcharge solver across rolling posterior batches.
 #[pyclass(name = "CapacitySolver", module = "chow", from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyCapacitySolver {

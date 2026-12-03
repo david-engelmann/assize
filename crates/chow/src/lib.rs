@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 //! Costly state verification ladders, Smallwood–Sondik dynamic Bellman cascades, and
 //! Stackelberg / minimax randomized spot-audit scheduling.
 //!
@@ -51,13 +52,28 @@ pub enum ChowError {
     UnknownTierId(String),
     #[error("invalid cost for tier '{id}': {value} (must be finite and > 0)")]
     /// Tier `id` has a cost `value` that is not finite and positive.
-    InvalidTierCost { id: String, value: f64 },
+    InvalidTierCost {
+        /// Tier id.
+        id: String,
+        /// Cost value given.
+        value: f64,
+    },
     #[error("invalid fn_rate for tier '{id}': {value} (must be finite and in [0, 1))")]
     /// Tier `id` has an `fn_rate` `value` outside `[0, 1)`.
-    InvalidFnRate { id: String, value: f64 },
+    InvalidFnRate {
+        /// Tier id.
+        id: String,
+        /// False-negative rate given.
+        value: f64,
+    },
     #[error("invalid fp_rate for tier '{id}': {value} (must be finite and in [0, 1))")]
     /// Tier `id` has an `fp_rate` `value` outside `[0, 1)`.
-    InvalidFpRate { id: String, value: f64 },
+    InvalidFpRate {
+        /// Tier id.
+        id: String,
+        /// False-positive rate given.
+        value: f64,
+    },
     #[error("invalid upside: {0} (must be finite and > 0)")]
     /// `upside` is not finite and positive. Holds the value.
     InvalidUpside(f64),
@@ -72,7 +88,12 @@ pub enum ChowError {
     InvalidAsrPrior(f64),
     #[error("invalid audit rate bounds: min={min}, max={max} (must satisfy 0 <= min <= max <= 1)")]
     /// The audit rate bounds do not satisfy `0 <= min <= max <= 1`.
-    InvalidAuditRateBounds { min: f64, max: f64 },
+    InvalidAuditRateBounds {
+        /// Minimum audit rate given.
+        min: f64,
+        /// Maximum audit rate given.
+        max: f64,
+    },
     #[error("invalid posterior probability: {0} (must be finite and in [0, 1])")]
     /// A posterior is outside `[0, 1]` or not finite. Holds the value.
     InvalidPosterior(f64),
@@ -81,19 +102,34 @@ pub enum ChowError {
     InvalidStaticCutoff(f64),
     #[error("invalid outcome at index {index}: {value} (must be 0 or 1)")]
     /// The outcome at `index` is `value`, which is not 0 or 1.
-    InvalidOutcome { index: usize, value: u8 },
+    InvalidOutcome {
+        /// Slice index of the invalid outcome.
+        index: usize,
+        /// Outcome value given.
+        value: u8,
+    },
     #[error("invalid Stackelberg parameters: {0}")]
     /// The Stackelberg inputs are invalid, or the policy has no tiers. Holds the reason.
     InvalidStackelbergParams(&'static str),
     #[error("invalid max audit rate for tier '{id}': {value} (must be finite and in (0, 1])")]
     /// The audit rate cap for tier `id` is outside `(0, 1]`.
-    InvalidCapacityRate { id: String, value: f64 },
+    InvalidCapacityRate {
+        /// Tier id.
+        id: String,
+        /// Cap value given.
+        value: f64,
+    },
     #[error("invalid credibility level: {0} (must be finite and in (0, 1))")]
     /// The credibility level is outside `(0, 1)`. Holds the value.
     InvalidCredibility(f64),
     #[error("invalid Beta prior: alpha={alpha}, beta={beta} (both must be finite and > 0)")]
     /// The Beta prior needs `alpha` and `beta` both finite and positive.
-    InvalidBetaPrior { alpha: f64, beta: f64 },
+    InvalidBetaPrior {
+        /// Prior alpha given.
+        alpha: f64,
+        /// Prior beta given.
+        beta: f64,
+    },
     #[error(
         "infeasible capacity cap for tier '{id}': min achievable audit rate {min_rate:.6} exceeds cap {max_rate:.6}"
     )]
