@@ -8,6 +8,7 @@ This folder documents the `chow` crate and its Python bindings. Every page names
 | [../README.md](../README.md) | What the crate does, a run from a clone with its real output, and the scope table |
 | [../crates/chow/examples/quickstart.rs](../crates/chow/examples/quickstart.rs) | The Rust example shown in the README |
 | [../examples/quickstart.py](../examples/quickstart.py) | The same flow through the Python bindings |
+| [../examples/cascade_and_deterrence.py](../examples/cascade_and_deterrence.py) | `decide_cascade` routes with their pass and fail branches, `update_posterior`, `stackelberg_audit_rate` and `decide_batch` |
 | [../examples/calibration.py](../examples/calibration.py) | `TierCalibrator` learning a judge tier's error rates from audited outcomes and rebuilding the ladder |
 | [../examples/capacity_stream.py](../examples/capacity_stream.py) | One `CapacitySolver` kept across drifting batches against a fresh solve per batch |
 | [../examples/environment_replay.py](../examples/environment_replay.py) | `evaluate_frontier` against `evaluate_frontier_in_environment` when the believed judge error rate is wrong |

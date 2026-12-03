@@ -246,6 +246,27 @@ Surcharges are found by coordinate-wise bisection on each capped tier's expected
 
 Each script in [`examples/`](./examples/) runs as is with the virtual environment from the Python install above active.
 
+[`examples/cascade_and_deterrence.py`](./examples/cascade_and_deterrence.py) plans two-stage routes with `decide_cascade` for three values of `p`, applies one judge result with `update_posterior`, sizes a deterrent rate with `stackelberg_audit_rate`, and routes four actions with `decide_batch`.
+
+```sh
+python examples/cascade_and_deterrence.py
+```
+
+Output:
+
+```text
+p=0.55: first verify(det_check), EV 28.94 against single-shot 22.35
+  pass -> p=0.845, then verify(llm_judge) | fail -> p=0.030, then abstain(None)
+p=0.80: first verify(det_check), EV 45.13 against single-shot 42.74
+  pass -> p=0.947, then verify(llm_judge) | fail -> p=0.093, then abstain(None)
+p=0.95: first verify(det_check), EV 56.90 against single-shot 56.19
+  pass -> p=0.988, then trust(None) | fail -> p=0.328, then verify(llm_judge)
+p=0.80 after llm_judge passes: 0.9825
+p=0.80 after llm_judge fails: 0.0606
+audit rate that removes the profit from a 40.0 gain against a 200.0 penalty: 0.2137
+batch: [('abstain', None), ('verify', 'human_review'), ('verify', 'det_check'), ('trust', None)]
+```
+
 [`examples/calibration.py`](./examples/calibration.py) feeds 200 audited outcomes to a `TierCalibrator` for a judge tier that claims a 2% false-negative rate, then rebuilds the ladder at the 95% upper credible bounds.
 
 ```sh
