@@ -1,6 +1,6 @@
 <div align="center">
 
-![chow — Costly State Verification & Audit Scheduler](./assets/banner.jpg)
+![chow, costly state verification and audit scheduler](./assets/banner.jpg)
 
 # chow
 
@@ -225,19 +225,78 @@ Output:
 use std::collections::BTreeMap;
 use chow::{LadderPolicy, VerificationTier};
 
-let tiers = vec![
-    VerificationTier::new("lint", 0.8, 0.22, 0.02).unwrap(),
-    VerificationTier::new("human", 5.0, 0.005, 0.005).unwrap(),
-];
-let policy = LadderPolicy::new(tiers, 70.0, 260.0, 0.0, 0.05, 0.0, 0.25).unwrap();
-let posteriors: Vec<f64> = (0..200).map(|i| 0.55 + 0.44 * i as f64 / 199.0).collect();
-let caps = BTreeMap::from([("human".to_owned(), 0.10)]);
-let (throttled, mu) = policy.with_capacity_shadow_prices(&posteriors, &caps).unwrap();
-assert!(throttled.expected_tier_rates(&posteriors).unwrap()["human"] <= 0.10 + 1e-6);
-assert!(mu["human"] > 0.0);
+fn main() -> Result<(), chow::ChowError> {
+    let tiers = vec![
+        VerificationTier::new("lint", 0.8, 0.22, 0.02)?,
+        VerificationTier::new("human", 5.0, 0.005, 0.005)?,
+    ];
+    let policy = LadderPolicy::new(tiers, 70.0, 260.0, 0.0, 0.05, 0.0, 0.25)?;
+    let posteriors: Vec<f64> = (0..200).map(|i| 0.55 + 0.44 * i as f64 / 199.0).collect();
+    let caps = BTreeMap::from([("human".to_owned(), 0.10)]);
+    let (throttled, mu) = policy.with_capacity_shadow_prices(&posteriors, &caps)?;
+    assert!(throttled.expected_tier_rates(&posteriors)?["human"] <= 0.10 + 1e-6);
+    assert!(mu["human"] > 0.0);
+    Ok(())
+}
 ```
 
 Surcharges are found by coordinate-wise bisection on each capped tier's expected routing rate (deterministic `Verify` intervals plus expected spot-audit probability); each $\mu_k$ is the smallest non-negative surcharge that meets its cap.
+
+### More Examples
+
+Each script in [`examples/`](./examples/) runs as is with the virtual environment from the Python install above active.
+
+[`examples/calibration.py`](./examples/calibration.py) feeds 200 audited outcomes to a `TierCalibrator` for a judge tier that claims a 2% false-negative rate, then rebuilds the ladder at the 95% upper credible bounds.
+
+```sh
+python examples/calibration.py
+```
+
+Output:
+
+```text
+judge fn_rate claimed 0.020, mean 0.161, upper 0.243
+judge fp_rate claimed 0.020, mean 0.035, upper 0.064
+claimed rates
+  p in [0.000, 0.123] -> abstain
+  p in [0.123, 0.989] -> verify(judge)
+  p in [0.989, 1.000] -> trust
+calibrated rates
+  p in [0.000, 0.221] -> abstain
+  p in [0.221, 0.905] -> verify(human)
+  p in [0.905, 0.975] -> verify(judge)
+  p in [0.975, 1.000] -> trust
+```
+
+[`examples/capacity_stream.py`](./examples/capacity_stream.py) caps human review at 10% of traffic over five drifting batches, and compares one `CapacitySolver` kept across batches with a fresh solve per batch.
+
+```sh
+python examples/capacity_stream.py
+```
+
+Output:
+
+```text
+batch 0: human share 0.100, surcharge warm 19.107 cold 19.107
+batch 1: human share 0.095, surcharge warm 19.107 cold 18.888
+batch 2: human share 0.085, surcharge warm 19.107 cold 18.668
+batch 3: human share 0.075, surcharge warm 19.107 cold 18.449
+batch 4: human share 0.100, surcharge warm 18.229 cold 18.229
+evaluations: warm 122, cold 465
+```
+
+[`examples/environment_replay.py`](./examples/environment_replay.py) replays 2,000 actions for a policy that believes its judge misses 2% of bad actions while the judge really misses 25%, with `evaluate_frontier` and `evaluate_frontier_in_environment`.
+
+```sh
+python examples/environment_replay.py
+```
+
+Output:
+
+```text
+believed rates  spend   3996.00  exploit loss   4800.00  net utility   67344.00
+true rates      spend   3996.00  exploit loss  57900.00  net utility   14244.00
+```
 
 ---
 
@@ -281,12 +340,15 @@ Consider binary latent state $Y \in \{0, 1\}$ ($1$ = valid, $0$ = failure) with 
 | `LadderPolicy` | `(tiers, upside, loss, abstain_value=0.0, asr_prior=0.0, min_audit_rate=0.0, max_audit_rate=0.25)` | Multi-tier costly verification & spot-audit policy. |
 | `policy.decide` | `(posterior, rng_seed) -> Decision` | $O(\log K)$ zero-alloc single-shot routing (`regime`, `tier_id`, `is_spot_audit`, `audit_probability`, `expected_value`, `expected_residual_loss`). |
 | `policy.decide_batch` | `(posteriors, rng_seeds) -> list[Decision]` | GIL-free vectorized batch decision routing. |
-| `policy.decide_cascade` | `(posterior) -> CascadeDecision` | Exact Smallwood–Sondik dynamic Bellman multi-stage cascade routing & lookahead escalation plan. |
+| `policy.decide_cascade` | `(posterior) -> CascadeDecision` | Exact Smallwood-Sondik dynamic Bellman multi-stage cascade routing & lookahead escalation plan. |
 | `policy.thresholds` / `cascade_thresholds` | `() -> PolicyFrontier` | Exact analytical piecewise-linear single-shot and Bellman cascade frontiers. |
-| `policy.stackelberg_audit_rate` | `(attacker_gain, catch_penalty, tier_id=None) -> float` | Mookherjee–Png (1989) endogenous deterrence spot-audit probability. |
+| `policy.stackelberg_audit_rate` | `(attacker_gain, catch_penalty, tier_id=None) -> float` | Mookherjee and Png (1989) endogenous deterrence spot-audit probability. |
 | `policy.evaluate_frontier` | `(posteriors, outcomes, seeds, static_cutoff=0.85) -> FrontierReport` | Counterfactual simulation vs. static cutoff and verify-all baselines (`to_bytes` / `from_bytes` / `pickle` supported). |
 | `policy.expected_tier_rates` | `(posteriors) -> dict[str, float]` | Expected fraction of traffic routed to each tier (Verify + expected spot audits). |
 | `policy.with_capacity_shadow_prices` | `(posteriors, max_tier_rates) -> tuple[LadderPolicy, dict[str, float]]` | Minimal reviewer-capacity surcharges $\mu_k$ so capped tiers respect throughput limits. |
+| `CapacitySolver` | `(base, max_tier_rates)`, `solve(posteriors) -> tuple[LadderPolicy, dict[str, float]]`, `evaluations`, `surcharges()`, `reset()` | Shadow-price solver that keeps surcharges and brackets between batches. |
+| `TierCalibrator` | `(credibility=0.95, prior_alpha=1.0, prior_beta=1.0)`, `record_outcome(tier_id, tier_passed, truth_bad)`, `calibrated_rates()`, `apply_to(policy)` | Beta posteriors on each tier's error rates from audited outcomes, read as upper credible bounds. |
+| `policy.evaluate_frontier_in_environment` | `(environment_tiers, posteriors, outcomes, seeds, static_cutoff=0.85) -> FrontierReport` | Replay that routes with the policy's tiers and draws pass, fail and cost from `environment_tiers`. |
 
 ---
 
@@ -335,4 +397,4 @@ Each library implements one mechanism for one decision an autonomous agent syste
 ---
 ## License
 
-MIT License — Copyright (c) 2026 David Engelmann. See [LICENSE](./LICENSE).
+MIT License. Copyright (c) 2026 David Engelmann. See [LICENSE](./LICENSE).
