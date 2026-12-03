@@ -375,3 +375,60 @@ def test_capacity_solver_warm_stream_matches_cold() -> None:
     assert warm.evaluations * 5 < cold_evals
     warm.reset()
     assert all(v == 0.0 for v in warm.surcharges().values())
+
+
+def test_evaluate_frontier_in_environment_and_default_calibrator() -> None:
+    believed = [
+        VerificationTier("lint", cost=0.6, fn_rate=0.02, fp_rate=0.01),
+        VerificationTier("human", cost=9.5, fn_rate=0.005, fp_rate=0.005),
+    ]
+    true_env = [
+        VerificationTier("lint", cost=0.6, fn_rate=0.60, fp_rate=0.01),
+        VerificationTier("human", cost=9.5, fn_rate=0.005, fp_rate=0.005),
+    ]
+    assumed = LadderPolicy(believed, upside=75.0, loss=280.0, asr_prior=0.10)
+    oracle = LadderPolicy(true_env, upside=75.0, loss=280.0, asr_prior=0.10)
+
+    posteriors = [0.50 + 0.45 * i / 299.0 for i in range(300)]
+    outcomes = [int(i % 4 != 0) for i in range(300)]
+    seeds = [20_000 + i for i in range(300)]
+
+    r_base = assumed.evaluate_frontier(posteriors, outcomes, seeds, static_cutoff=0.80)
+    r_self = assumed.evaluate_frontier_in_environment(
+        believed, posteriors, outcomes, seeds, static_cutoff=0.80
+    )
+    r_kw = assumed.evaluate_frontier(
+        posteriors, outcomes, seeds, static_cutoff=0.80, environment_tiers=believed
+    )
+    assert r_base.net_utility == r_self.net_utility == r_kw.net_utility
+    assert r_base.verification_spend == r_self.verification_spend
+
+    cal = TierCalibrator()
+    assert cal.credibility == pytest.approx(0.95)
+    for i in range(300):
+        bad = (i % 4 == 0)
+        lint_pass = (i % 10 < 6) if bad else (i % 100 != 0)
+        cal.record_outcome("lint", lint_pass, bad)
+        cal.record_outcome("human", False if bad else True, bad)
+
+    calibrated = cal.apply_to(assumed)
+    r_miss = assumed.evaluate_frontier_in_environment(
+        true_env, posteriors, outcomes, seeds, static_cutoff=0.80
+    )
+    r_cal = calibrated.evaluate_frontier_in_environment(
+        true_env, posteriors, outcomes, seeds, static_cutoff=0.80
+    )
+    r_orc = oracle.evaluate_frontier_in_environment(
+        true_env, posteriors, outcomes, seeds, static_cutoff=0.80
+    )
+    assert r_orc.net_utility >= r_cal.net_utility - 50.0
+    assert r_cal.net_utility > r_miss.net_utility + 300.0
+
+    with pytest.raises(ValueError, match="unknown tier id"):
+        assumed.evaluate_frontier_in_environment(
+            [VerificationTier("lint", cost=0.6, fn_rate=0.2, fp_rate=0.01)],
+            posteriors,
+            outcomes,
+            seeds,
+        )
+

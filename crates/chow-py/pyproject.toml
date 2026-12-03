@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "chow"
-version = "0.4.0"
+version = "0.5.0"
 description = "Costly state verification ladder and randomized spot-audit scheduler"
 readme = "../../README.md"
 requires-python = ">=3.9"

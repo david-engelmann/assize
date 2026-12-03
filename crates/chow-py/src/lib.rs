@@ -20,7 +20,7 @@ fn check_u64_seed(seed: i128) -> PyResult<u64> {
         .map_err(|_| PyValueError::new_err(format!("rng_seed out of u64 range: {seed}")))
 }
 
-#[pyclass(name = "VerificationTier", module = "chow", frozen)]
+#[pyclass(name = "VerificationTier", module = "chow", frozen, from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyVerificationTier {
     pub(crate) inner: CoreVerificationTier,
@@ -63,7 +63,7 @@ impl PyVerificationTier {
     }
 }
 
-#[pyclass(name = "Decision", module = "chow", frozen)]
+#[pyclass(name = "Decision", module = "chow", frozen, from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyDecision {
     inner: CoreDecision,
@@ -114,7 +114,7 @@ impl PyDecision {
     }
 }
 
-#[pyclass(name = "CascadeDecision", module = "chow", frozen)]
+#[pyclass(name = "CascadeDecision", module = "chow", frozen, from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyCascadeDecision {
     inner: CoreCascadeDecision,
@@ -183,7 +183,7 @@ impl PyCascadeDecision {
     }
 }
 
-#[pyclass(name = "RegimeInterval", module = "chow", frozen)]
+#[pyclass(name = "RegimeInterval", module = "chow", frozen, from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyRegimeInterval {
     inner: CoreRegimeInterval,
@@ -232,7 +232,7 @@ impl PyRegimeInterval {
     }
 }
 
-#[pyclass(name = "PolicyFrontier", module = "chow", frozen)]
+#[pyclass(name = "PolicyFrontier", module = "chow", frozen, from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyPolicyFrontier {
     inner: CorePolicyFrontier,
@@ -270,7 +270,7 @@ impl PyPolicyFrontier {
     }
 }
 
-#[pyclass(name = "FrontierReport", module = "chow", frozen)]
+#[pyclass(name = "FrontierReport", module = "chow", frozen, from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyFrontierReport {
     inner: CoreFrontierReport,
@@ -354,7 +354,7 @@ impl PyFrontierReport {
     }
 }
 
-#[pyclass(name = "LadderPolicy", module = "chow", frozen)]
+#[pyclass(name = "LadderPolicy", module = "chow", frozen, from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyLadderPolicy {
     inner: CoreLadderPolicy,
@@ -450,7 +450,7 @@ impl PyLadderPolicy {
         }
         let inner_ref = &self.inner;
         let out = py
-            .allow_threads(|| inner_ref.decide_batch(&posteriors, &checked_seeds))
+            .detach(|| inner_ref.decide_batch(&posteriors, &checked_seeds))
             .map_err(to_py_err)?;
         Ok(out.into_iter().map(|inner| PyDecision { inner }).collect())
     }
@@ -504,12 +504,12 @@ impl PyLadderPolicy {
     ) -> PyResult<(Self, BTreeMap<String, f64>)> {
         let inner_ref = &self.inner;
         let (pol, mus) = py
-            .allow_threads(|| inner_ref.with_capacity_shadow_prices(&posteriors, &max_tier_rates))
+            .detach(|| inner_ref.with_capacity_shadow_prices(&posteriors, &max_tier_rates))
             .map_err(to_py_err)?;
         Ok((Self { inner: pol }, mus))
     }
 
-    #[pyo3(signature = (posteriors, outcomes, seeds, static_cutoff=0.85))]
+    #[pyo3(signature = (posteriors, outcomes, seeds, static_cutoff=0.85, environment_tiers=None))]
     fn evaluate_frontier(
         &self,
         py: Python<'_>,
@@ -517,6 +517,7 @@ impl PyLadderPolicy {
         outcomes: Vec<i64>,
         seeds: Vec<i128>,
         static_cutoff: f64,
+        environment_tiers: Option<Vec<PyVerificationTier>>,
     ) -> PyResult<PyFrontierReport> {
         let mut checked_outcomes = Vec::with_capacity(outcomes.len());
         for (idx, val) in outcomes.into_iter().enumerate() {
@@ -534,18 +535,47 @@ impl PyLadderPolicy {
         for s in seeds {
             checked_seeds.push(check_u64_seed(s)?);
         }
+        let env_core: Option<Vec<CoreVerificationTier>> =
+            environment_tiers.map(|ts| ts.into_iter().map(|t| t.inner).collect());
         let inner_ref = &self.inner;
         let inner = py
-            .allow_threads(|| {
-                inner_ref.evaluate_frontier_with_cutoff(
+            .detach(|| match env_core.as_deref() {
+                Some(env_slice) => inner_ref.evaluate_frontier_in_environment(
+                    env_slice,
                     &posteriors,
                     &checked_outcomes,
                     &checked_seeds,
                     static_cutoff,
-                )
+                ),
+                None => inner_ref.evaluate_frontier_with_cutoff(
+                    &posteriors,
+                    &checked_outcomes,
+                    &checked_seeds,
+                    static_cutoff,
+                ),
             })
             .map_err(to_py_err)?;
         Ok(PyFrontierReport { inner })
+    }
+
+    #[pyo3(signature = (environment_tiers, posteriors, outcomes, seeds, static_cutoff=0.85))]
+    fn evaluate_frontier_in_environment(
+        &self,
+        py: Python<'_>,
+        environment_tiers: Vec<PyVerificationTier>,
+        posteriors: Vec<f64>,
+        outcomes: Vec<i64>,
+        seeds: Vec<i128>,
+        static_cutoff: f64,
+    ) -> PyResult<PyFrontierReport> {
+        self.evaluate_frontier(
+            py,
+            posteriors,
+            outcomes,
+            seeds,
+            static_cutoff,
+            Some(environment_tiers),
+        )
     }
 
     fn to_bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
@@ -558,14 +588,14 @@ impl PyLadderPolicy {
         Ok(Self { inner })
     }
 
-    fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<(PyObject, (Bound<'py, PyBytes>,))> {
+    fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<(Py<PyAny>, (Bound<'py, PyBytes>,))> {
         let cls = py.get_type::<Self>();
         let from_bytes = cls.getattr("from_bytes")?.unbind();
         Ok((from_bytes, (self.to_bytes(py),)))
     }
 }
 
-#[pyclass(name = "TierCalibrator", module = "chow")]
+#[pyclass(name = "TierCalibrator", module = "chow", from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyTierCalibrator {
     inner: CoreTierCalibrator,
@@ -574,7 +604,7 @@ pub struct PyTierCalibrator {
 #[pymethods]
 impl PyTierCalibrator {
     #[new]
-    #[pyo3(signature = (credibility, prior_alpha=1.0, prior_beta=1.0))]
+    #[pyo3(signature = (credibility=0.95, prior_alpha=1.0, prior_beta=1.0))]
     fn new(credibility: f64, prior_alpha: f64, prior_beta: f64) -> PyResult<Self> {
         let inner = CoreTierCalibrator::with_prior(credibility, prior_alpha, prior_beta)
             .map_err(to_py_err)?;
@@ -638,7 +668,7 @@ impl PyTierCalibrator {
     }
 }
 
-#[pyclass(name = "CapacitySolver", module = "chow")]
+#[pyclass(name = "CapacitySolver", module = "chow", from_py_object)]
 #[derive(Debug, Clone)]
 pub struct PyCapacitySolver {
     inner: CoreCapacitySolver,
@@ -672,7 +702,7 @@ impl PyCapacitySolver {
     ) -> PyResult<(PyLadderPolicy, BTreeMap<String, f64>)> {
         let inner_ref = &mut self.inner;
         let (pol, mus) = py
-            .allow_threads(|| inner_ref.solve(&posteriors))
+            .detach(|| inner_ref.solve(&posteriors))
             .map_err(to_py_err)?;
         Ok((PyLadderPolicy { inner: pol }, mus))
     }

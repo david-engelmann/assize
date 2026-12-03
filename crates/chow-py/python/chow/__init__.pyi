@@ -186,6 +186,15 @@ class LadderPolicy:
         outcomes: Sequence[int | bool],
         seeds: Sequence[int],
         static_cutoff: float = 0.85,
+        environment_tiers: Sequence[VerificationTier] | None = None,
+    ) -> FrontierReport: ...
+    def evaluate_frontier_in_environment(
+        self,
+        environment_tiers: Sequence[VerificationTier],
+        posteriors: Sequence[float],
+        outcomes: Sequence[int | bool],
+        seeds: Sequence[int],
+        static_cutoff: float = 0.85,
     ) -> FrontierReport: ...
     def to_bytes(self) -> bytes: ...
     @staticmethod
@@ -197,7 +206,7 @@ class LadderPolicy:
 class TierCalibrator:
     def __new__(
         cls,
-        credibility: float,
+        credibility: float = 0.95,
         prior_alpha: float = 1.0,
         prior_beta: float = 1.0,
     ) -> TierCalibrator: ...

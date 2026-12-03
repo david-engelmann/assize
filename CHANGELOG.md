@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-02
+
+### Added
+- `LadderPolicy::evaluate_frontier_in_environment` (Rust and Python, plus optional `environment_tiers` argument on Python `evaluate_frontier`): evaluates realized verification spend, exploit loss, and net utility when routing uses `self` (the policy's believed tier rates and costs) while verification signals and costs are realized under `environment_tiers` (the true environment parameters). Bit-for-bit identical to `evaluate_frontier_with_cutoff` when `environment_tiers` matches `self.tiers()`. Unblocks `scalepan` Q16 (`benchmarks/SCENARIO.md` section 17) without approximating believed-versus-true rate separation.
+- Default `credibility = 0.95` on Python `TierCalibrator(...)` constructor (`Beta(1, 1)` prior).
+
+### Changed
+- Upgraded Python bindings (`chow-py`) from `pyo3 0.24` to `pyo3 0.30.1` (`abi3-py39`).
+- `Regime`'s `Display` implementation now delegates to `Formatter::pad` so width/alignment specifiers (`{:<10}`) format cleanly.
+
 ## [0.4.0] - 2026-12-01
 
 ### Added

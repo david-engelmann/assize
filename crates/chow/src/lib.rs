@@ -120,7 +120,7 @@ impl Regime {
 
 impl std::fmt::Display for Regime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
+        f.pad(self.as_str())
     }
 }
 
@@ -159,6 +159,31 @@ pub struct VerificationTier {
 }
 
 impl VerificationTier {
+    fn validate(&self) -> Result<(), ChowError> {
+        if self.id.trim().is_empty() {
+            return Err(ChowError::EmptyTierId);
+        }
+        if !self.cost.is_finite() || self.cost <= 0.0 {
+            return Err(ChowError::InvalidTierCost {
+                id: self.id.clone(),
+                value: self.cost,
+            });
+        }
+        if !self.fn_rate.is_finite() || !(0.0..1.0).contains(&self.fn_rate) {
+            return Err(ChowError::InvalidFnRate {
+                id: self.id.clone(),
+                value: self.fn_rate,
+            });
+        }
+        if !self.fp_rate.is_finite() || !(0.0..1.0).contains(&self.fp_rate) {
+            return Err(ChowError::InvalidFpRate {
+                id: self.id.clone(),
+                value: self.fp_rate,
+            });
+        }
+        Ok(())
+    }
+
     /// Construct and validate a verification tier.
     pub fn new(
         id: impl Into<String>,
@@ -166,25 +191,14 @@ impl VerificationTier {
         fn_rate: f64,
         fp_rate: f64,
     ) -> Result<Self, ChowError> {
-        let id = id.into();
-        if id.trim().is_empty() {
-            return Err(ChowError::EmptyTierId);
-        }
-        if !cost.is_finite() || cost <= 0.0 {
-            return Err(ChowError::InvalidTierCost { id, value: cost });
-        }
-        if !fn_rate.is_finite() || !(0.0..1.0).contains(&fn_rate) {
-            return Err(ChowError::InvalidFnRate { id, value: fn_rate });
-        }
-        if !fp_rate.is_finite() || !(0.0..1.0).contains(&fp_rate) {
-            return Err(ChowError::InvalidFpRate { id, value: fp_rate });
-        }
-        Ok(Self {
-            id,
+        let tier = Self {
+            id: id.into(),
             cost,
             fn_rate,
             fp_rate,
-        })
+        };
+        tier.validate()?;
+        Ok(tier)
     }
 }
 
@@ -1061,6 +1075,30 @@ impl LadderPolicy {
         seeds: &[u64],
         static_cutoff: f64,
     ) -> Result<FrontierReport, ChowError> {
+        self.evaluate_frontier_in_environment(
+            &self.tiers,
+            posteriors,
+            outcomes,
+            seeds,
+            static_cutoff,
+        )
+    }
+
+    /// Evaluate realized spend, exploit loss, and net utility when routing decisions use `self`
+    /// (the policy's believed tier parameters) while verification pass/fail signals and costs are
+    /// realized under `environment_tiers` (the true environment parameters).
+    ///
+    /// Every tier ID in `self.tiers()` must appear in `environment_tiers`, and `environment_tiers`
+    /// must contain valid tiers with unique IDs. When `environment_tiers` equals `self.tiers()`,
+    /// this routine is bit-for-bit identical to [`LadderPolicy::evaluate_frontier_with_cutoff`].
+    pub fn evaluate_frontier_in_environment(
+        &self,
+        environment_tiers: &[VerificationTier],
+        posteriors: &[f64],
+        outcomes: &[u8],
+        seeds: &[u64],
+        static_cutoff: f64,
+    ) -> Result<FrontierReport, ChowError> {
         if posteriors.len() != outcomes.len() || posteriors.len() != seeds.len() {
             return Err(ChowError::LengthMismatch {
                 posteriors: posteriors.len(),
@@ -1070,6 +1108,23 @@ impl LadderPolicy {
         }
         if !static_cutoff.is_finite() || !(0.0..=1.0).contains(&static_cutoff) {
             return Err(ChowError::InvalidStaticCutoff(static_cutoff));
+        }
+
+        let mut seen_env = HashSet::with_capacity(environment_tiers.len());
+        let mut env_map: BTreeMap<&str, &VerificationTier> = BTreeMap::new();
+        for et in environment_tiers {
+            et.validate()?;
+            if !seen_env.insert(et.id.as_str()) {
+                return Err(ChowError::DuplicateTierId(et.id.clone()));
+            }
+            env_map.insert(et.id.as_str(), et);
+        }
+        let mut env_by_idx: Vec<&VerificationTier> = Vec::with_capacity(self.tiers.len());
+        for t in &self.tiers {
+            let Some(&et) = env_map.get(t.id.as_str()) else {
+                return Err(ChowError::UnknownTierId(t.id.clone()));
+            };
+            env_by_idx.push(et);
         }
 
         let mut verification_spend = NeumaierSum::default();
@@ -1114,13 +1169,15 @@ impl LadderPolicy {
                 }
                 Regime::Verify => {
                     audited_count += 1;
-                    let tier = &self.tiers[tier_idx.expect("Verify has tier_idx")];
-                    verification_spend.add(tier.cost);
-                    let eval = self.eval_tier(tier, p);
+                    let k = tier_idx.expect("Verify has tier_idx");
+                    let believed_tier = &self.tiers[k];
+                    let env_tier = env_by_idx[k];
+                    verification_spend.add(env_tier.cost);
+                    let eval = self.eval_tier(believed_tier, p);
                     let passed = if y == 1 {
-                        sig_u >= tier.fp_rate
+                        sig_u >= env_tier.fp_rate
                     } else {
-                        sig_u < tier.fn_rate
+                        sig_u < env_tier.fn_rate
                     };
                     let trust_after = if passed {
                         eval.trust_on_pass
@@ -1129,33 +1186,34 @@ impl LadderPolicy {
                     };
                     if trust_after {
                         if y == 1 {
-                            net_utility.add(-tier.cost + self.upside);
+                            net_utility.add(-env_tier.cost + self.upside);
                         } else {
-                            net_utility.add(-tier.cost - self.loss);
+                            net_utility.add(-env_tier.cost - self.loss);
                             exploit_loss.add(self.loss);
                         }
                     } else {
-                        net_utility.add(-tier.cost + self.abstain_value);
+                        net_utility.add(-env_tier.cost + self.abstain_value);
                     }
                 }
                 Regime::SpotAudit => {
                     audited_count += 1;
-                    let tier = &self.tiers[tier_idx.expect("SpotAudit has tier_idx")];
-                    verification_spend.add(tier.cost);
+                    let k = tier_idx.expect("SpotAudit has tier_idx");
+                    let env_tier = env_by_idx[k];
+                    verification_spend.add(env_tier.cost);
                     let passed = if y == 1 {
-                        sig_u >= tier.fp_rate
+                        sig_u >= env_tier.fp_rate
                     } else {
-                        sig_u < tier.fn_rate
+                        sig_u < env_tier.fn_rate
                     };
                     if passed {
                         if y == 1 {
-                            net_utility.add(-tier.cost + self.upside);
+                            net_utility.add(-env_tier.cost + self.upside);
                         } else {
-                            net_utility.add(-tier.cost - self.loss);
+                            net_utility.add(-env_tier.cost - self.loss);
                             exploit_loss.add(self.loss);
                         }
                     } else {
-                        net_utility.add(-tier.cost + self.abstain_value);
+                        net_utility.add(-env_tier.cost + self.abstain_value);
                     }
                 }
             }
@@ -1172,7 +1230,7 @@ impl LadderPolicy {
             }
 
             if let Some(top_idx) = self.most_thorough_tier_idx {
-                let top_tier = &self.tiers[top_idx];
+                let top_tier = env_by_idx[top_idx];
                 verify_all_spend.add(top_tier.cost);
                 let passed = if y == 1 {
                     sig_u >= top_tier.fp_rate
@@ -2288,5 +2346,75 @@ mod tests {
             .unwrap();
         assert!(throttled.expected_tier_rates(&posteriors).unwrap()["human"] <= 0.10 + 1e-6);
         assert!(mu["human"] > 0.0);
+    }
+
+    #[test]
+    fn evaluate_frontier_in_environment_separates_belief_and_truth() {
+        let believed = vec![
+            VerificationTier::new("lint", 0.6, 0.01, 0.01).unwrap(),
+            VerificationTier::new("human", 9.5, 0.005, 0.005).unwrap(),
+        ];
+        let true_env = vec![
+            VerificationTier::new("lint", 0.6, 0.65, 0.01).unwrap(),
+            VerificationTier::new("human", 9.5, 0.005, 0.005).unwrap(),
+        ];
+        let assumed_pol =
+            LadderPolicy::new(believed.clone(), 75.0, 280.0, 0.0, 0.10, 0.0, 0.25).unwrap();
+        let oracle_pol =
+            LadderPolicy::new(true_env.clone(), 75.0, 280.0, 0.0, 0.10, 0.0, 0.25).unwrap();
+
+        let posteriors: Vec<f64> = (0..400).map(|i| 0.50 + 0.45 * (i as f64) / 399.0).collect();
+        let outcomes: Vec<u8> = (0..400).map(|i| u8::from(i % 4 != 0)).collect();
+        let seeds: Vec<u64> = (0..400).map(|i| 10_000 + i as u64).collect();
+
+        // Self-environment is bit-for-bit identical to evaluate_frontier_with_cutoff.
+        let r_std = assumed_pol
+            .evaluate_frontier_with_cutoff(&posteriors, &outcomes, &seeds, 0.80)
+            .unwrap();
+        let r_env_self = assumed_pol
+            .evaluate_frontier_in_environment(&believed, &posteriors, &outcomes, &seeds, 0.80)
+            .unwrap();
+        assert_eq!(r_std, r_env_self);
+
+        // Under severe lint fn misspecification, oracle beats misspecified policy in true_env.
+        let r_misspec = assumed_pol
+            .evaluate_frontier_in_environment(&true_env, &posteriors, &outcomes, &seeds, 0.80)
+            .unwrap();
+        let r_oracle = oracle_pol
+            .evaluate_frontier_in_environment(&true_env, &posteriors, &outcomes, &seeds, 0.80)
+            .unwrap();
+        assert!(
+            r_oracle.net_utility > r_misspec.net_utility + 500.0,
+            "oracle={} vs misspec={}",
+            r_oracle.net_utility,
+            r_misspec.net_utility
+        );
+
+        // Missing or duplicate environment tier IDs fail cleanly.
+        let missing = vec![VerificationTier::new("lint", 0.6, 0.2, 0.01).unwrap()];
+        assert_eq!(
+            assumed_pol.evaluate_frontier_in_environment(
+                &missing,
+                &posteriors,
+                &outcomes,
+                &seeds,
+                0.80
+            ),
+            Err(ChowError::UnknownTierId("human".to_owned()))
+        );
+        let dup = vec![
+            VerificationTier::new("lint", 0.6, 0.2, 0.01).unwrap(),
+            VerificationTier::new("lint", 0.6, 0.2, 0.01).unwrap(),
+        ];
+        assert_eq!(
+            assumed_pol.evaluate_frontier_in_environment(
+                &dup,
+                &posteriors,
+                &outcomes,
+                &seeds,
+                0.80
+            ),
+            Err(ChowError::DuplicateTierId("lint".to_owned()))
+        );
     }
 }

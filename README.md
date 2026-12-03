@@ -6,15 +6,81 @@
 
 **Costly state verification ladders and adversarial spot-audit scheduling for autonomous agent systems.**
 
-[![Crates.io](https://img.shields.io/crates/v/chow.svg?style=flat-square&logo=rust)](https://crates.io/crates/chow)
-[![PyPI](https://img.shields.io/pypi/v/chow.svg?style=flat-square&logo=python&logoColor=white)](https://pypi.org/project/chow/)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B%20(abi3)-3776AB?style=flat-square&logo=python&logoColor=white)](https://pypi.org/project/chow/)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B%20(abi3)-3776AB?style=flat-square&logo=python&logoColor=white)](./crates/chow-py/pyproject.toml)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-10B981?style=flat-square&logo=rust)](./crates/chow/src/lib.rs)
 [![License: MIT](https://img.shields.io/badge/license-MIT-F59E0B?style=flat-square)](./LICENSE)
 
 [**Quickstart**](#quickstart) · [**Money Shot & Benchmarks**](#benchmark-10000-decisions-with-11-adversarial-tail) · [**Mathematical Spec**](#mathematical-specification) · [**API Reference**](#api-reference) · [**Agent Economics Suite**](#the-agent-economics-suite)
 
 </div>
+
+---
+
+`chow` takes the probability that an agent action is valid, the payoff if it is valid, the loss if it is not, and the cost and error rates of each inspection tier, and returns whether to abstain, send the action to one tier, or trust it, with a seeded random spot audit on a share of the trusted actions.
+
+## Run It
+
+From a fresh clone, with a stable Rust toolchain:
+
+```sh
+git clone https://github.com/david-engelmann/chow
+cd chow
+cargo run -q -p chow --example quickstart
+```
+
+Output:
+
+```text
+Chow unverified cutoff: 0.8312
+  p in [0.000, 0.213] => abstain    tier=None
+  p in [0.213, 0.610] => verify     tier=Some("human_review")
+  p in [0.610, 0.940] => verify     tier=Some("llm_judge")
+  p in [0.940, 0.992] => verify     tier=Some("det_check")
+  p in [0.992, 1.000] => trust      tier=None
+p=0.120 -> regime=abstain    tier=-              audit_p=0.000 EV=+0.00
+p=0.450 -> regime=verify     tier=human_review   audit_p=1.000 EV=+15.72
+p=0.800 -> regime=verify     tier=llm_judge      audit_p=1.000 EV=+42.74
+p=0.960 -> regime=verify     tier=det_check      audit_p=1.000 EV=+57.54
+p=0.996 -> regime=trust      tier=-              audit_p=0.150 EV=+63.46
+```
+
+The example is [`crates/chow/examples/quickstart.rs`](./crates/chow/examples/quickstart.rs). It builds a three-tier ladder (a deterministic check, a model judge and human review), prints the regime for each interval of the validity probability `p`, then routes five actions. The last action lands in the trust regime with a spot-audit probability of 0.150, and its seed did not draw an audit.
+
+## Scope
+
+| In scope | Entry point |
+| :--- | :--- |
+| Choosing between abstaining, one inspection tier and trusting, as exact intervals over `p` in `[0, 1]` | `LadderPolicy::new`, `LadderPolicy::thresholds`, `LadderPolicy::decide` |
+| Seeded spot audits on the cheapest tier in the trust regime, clamped between a minimum and maximum audit rate | `LadderPolicy::spot_audit_probability`, `LadderPolicy::decide` |
+| Multi-stage routing where a tier's result can send the action to another tier | `LadderPolicy::decide_cascade`, `LadderPolicy::cascade_thresholds` |
+| Bayes update of `p` after a tier passes or fails an action | `LadderPolicy::update_posterior` |
+| Audit rate that makes a deliberate exploit unprofitable for a given gain and penalty | `LadderPolicy::stackelberg_audit_rate` |
+| Expected share of traffic per tier, cold and warm-started surcharges that keep capped tiers under a throughput limit | `LadderPolicy::expected_tier_rates`, `LadderPolicy::with_capacity_shadow_prices`, `CapacitySolver` |
+| Online Beta-Binomial calibration of tier false-negative and false-positive upper credible bounds from audited outcomes | `TierCalibrator::new`, `record_outcome`, `calibrated_rates`, `apply_to` |
+| Replay of labelled actions (including under separate believed vs. true environment tier rates) against static-cutoff and verify-all baselines | `LadderPolicy::evaluate_frontier`, `evaluate_frontier_with_cutoff`, `evaluate_frontier_in_environment` |
+| Byte snapshots of a policy | `LadderPolicy::to_bytes`, `LadderPolicy::from_bytes` |
+| Python bindings for the same API | `crates/chow-py` |
+
+| Out of scope | Notes |
+| :--- | :--- |
+| Running verifiers, calling models or estimating `p` | Probabilities, payoffs, costs and error rates are inputs you supply |
+| Outcomes with more than two states | An action is either valid or invalid |
+| Queues, reviewer scheduling over time and networking | The crate is a pure library with `serde` and `thiserror` as its only dependencies |
+
+## Related Repos
+
+- [`vickrey`](https://github.com/david-engelmann/vickrey) picks and pays contractors by quality, latency and price, and sizes audit escrows.
+- [`harsanyi`](https://github.com/david-engelmann/harsanyi) assigns credit to agents in a pipeline and prunes the ones that cost more than they add.
+- [`deror`](https://github.com/david-engelmann/deror) allocates shared resources without money.
+- [`pigou`](https://github.com/david-engelmann/pigou) prices congestion and admission for shared resources.
+
+## Docs
+
+- [docs/README.md](./docs/README.md) is the docs index.
+- [docs/api.md](./docs/api.md) covers each public function, its inputs and its result fields.
+- [CHANGELOG.md](./CHANGELOG.md) lists changes by release.
+- [CONTRIBUTING.md](./CONTRIBUTING.md) lists the local checks.
+- [SECURITY.md](./SECURITY.md) covers reporting a vulnerability.
 
 ---
 
@@ -30,25 +96,38 @@ Every production agent pipeline faces Townsend's (1979) **Costly State Verificat
 
 ## Live Terminal Session
 
-![chow live terminal session](./assets/demo.svg)
+![chow benchmark terminal capture](./assets/demo.svg)
+
+This image is the benchmark's real output. [`docs/demo/capture.py`](./docs/demo/capture.py) runs the command and draws what it prints, so the image can be refreshed after a change. With the virtual environment from the Python install below active, run
+
+```sh
+python docs/demo/capture.py --out assets/demo.svg --title "chow cost frontier benchmark" --shown-command "python benchmarks/bench_cost_frontier.py" -- python benchmarks/bench_cost_frontier.py
+```
 
 ---
 
 ## Installation
 
-### Python (`PyPI` — prebuilt `abi3` wheels)
+The `chow` crate and the `chow` Python package are not published on crates.io or PyPI yet. Install from the repository instead.
+
+### Rust (from git, no Python dependencies)
 
 ```bash
-pip install chow
-# or with uv:
-uv add chow
+cargo add chow --git https://github.com/david-engelmann/chow
 ```
 
-### Rust (`crates.io` — zero Python dependencies)
+### Python (build from a clone)
 
 ```bash
-cargo add chow
+git clone https://github.com/david-engelmann/chow
+cd chow
+python3 -m venv .venv
+source .venv/bin/activate
+pip install maturin
+maturin develop --release --manifest-path crates/chow-py/Cargo.toml
 ```
+
+The bindings are built as `abi3` for Python 3.9 and newer.
 
 ---
 
@@ -84,6 +163,17 @@ decision = policy.decide(posterior=0.78, rng_seed=42)
 print(decision.regime, decision.tier_id, decision.expected_value)
 ```
 
+Output:
+
+```text
+[0.000, 0.213] -> abstain (None)
+[0.213, 0.610] -> verify (human_review)
+[0.610, 0.940] -> verify (llm_judge)
+[0.940, 0.992] -> verify (det_check)
+[0.992, 1.000] -> trust (None)
+verify llm_judge 41.01150000000001
+```
+
 ### Rust
 
 ```rust
@@ -105,35 +195,6 @@ fn main() -> Result<(), chow::ChowError> {
 }
 ```
 
-### New in v0.4.0: Tier Calibration and the Warm-Started Capacity Solver
-
-The nominal `fn_rate` and `fp_rate` on a tier are claims. `TierCalibrator` replaces them with measurements: every audited outcome updates a per-tier Beta posterior (false negatives learned from bad items, false positives from good ones), and the rate used for ladder construction is the conservative upper credible bound, the posterior quantile at the calibrator's credibility level. A tier with little audit history is trusted at its pessimistic bound, never at an optimistic point estimate.
-
-```python
-from chow import TierCalibrator
-
-cal = TierCalibrator(0.95)  # 95% upper credible bounds, Beta(1, 1) prior
-audit_log = [(True, False), (False, True), (True, True)]  # (tier_passed, truth_bad) samples
-for passed, truth_bad in audit_log:  # sampled items with known ground truth
-    cal.record_outcome("judge_panel", passed, truth_bad)
-print(cal.fn_rate_upper("judge_panel"))  # conservative bound, not the mean
-calibrated_policy = cal.apply_to(policy)  # tiers rebuilt at their bounds
-```
-
-`CapacitySolver` is the stateful form of the shadow-price solve below. The one-shot call restarts every capped tier's bisection from the full bracket on every batch. The solver keeps the surcharge vector and each tier's last bracket between calls, probes whether the bracket still brackets the fixed point, and re-bisects only the bracket the drift escaped. Its warm contract is feasibility with bounded conservatism: returned rates always respect the caps, surcharges never undershoot a cold re-solve, and they overshoot it by at most a small standoff (4% of the surcharge plus 0.05). On the rolling-window stream in `benchmarks/bench_capacity_stream.py` (400 posteriors, 5% turnover per step, 30 steps), the warm solver needs **253 candidate evaluations against the cold solve's 2,850 (11.3x fewer)**, and 4.51 ms against 101.95 ms of wall time (min of 3, this bench's machine block has the details). `solver.evaluations` exposes the count, and `reset()` restores cold behaviour.
-
-```rust
-use chow::CapacitySolver;
-
-let mut solver = CapacitySolver::new(&policy, &caps).unwrap();
-for batch in &stream {
-    let (throttled, mu) = solver.solve(batch).unwrap();  // warm after the first batch
-}
-println!("evaluations: {}", solver.evaluations());
-```
-
----
-
 ### New in v0.3.0: Reviewer-Capacity Shadow Prices
 
 ```python
@@ -151,6 +212,13 @@ print(policy.expected_tier_rates(posteriors))              # human tier > 20% of
 throttled, surcharges = policy.with_capacity_shadow_prices(posteriors, {"human": 0.10})
 assert throttled.expected_tier_rates(posteriors)["human"] <= 0.10 + 1e-6
 print(surcharges)  # minimal mu_k >= 0 per tier; effective cost c_k + mu_k
+```
+
+Output:
+
+```text
+{'human': 0.89, 'lint': 0.1056989247311828}
+{'human': 19.106972361877297, 'lint': 0.0}
 ```
 
 ```rust
@@ -219,8 +287,6 @@ Consider binary latent state $Y \in \{0, 1\}$ ($1$ = valid, $0$ = failure) with 
 | `policy.evaluate_frontier` | `(posteriors, outcomes, seeds, static_cutoff=0.85) -> FrontierReport` | Counterfactual simulation vs. static cutoff and verify-all baselines (`to_bytes` / `from_bytes` / `pickle` supported). |
 | `policy.expected_tier_rates` | `(posteriors) -> dict[str, float]` | Expected fraction of traffic routed to each tier (Verify + expected spot audits). |
 | `policy.with_capacity_shadow_prices` | `(posteriors, max_tier_rates) -> tuple[LadderPolicy, dict[str, float]]` | Minimal reviewer-capacity surcharges $\mu_k$ so capped tiers respect throughput limits. |
-| `TierCalibrator(credibility)` | `record_outcome(tier_id, passed, truth_bad)`, `fn_rate_upper`, `fp_rate_upper`, `apply_to(policy)` | Online Beta-Binomial posteriors on tier error rates from audited outcomes, read as conservative upper credible bounds. |
-| `CapacitySolver(policy, caps)` | `solve(posteriors) -> tuple[LadderPolicy, dict[str, float]]`, `evaluations`, `reset()` | Warm-started shadow-price solver that keeps surcharges and brackets between batches. |
 
 ---
 
@@ -234,7 +300,7 @@ Frontier regimes : abstain:[0.000,0.213], verify(human_review):[0.213,0.610], ve
 ------------------------------------------------------------------------------
 Policy                  Verif Spend   Exploit Loss     Total Cost    Net Utility
 ------------------------------------------------------------------------------
-chow (ladder)            47871.90       56960.00      104831.90      294528.10
+chow (ladder)              47871.90       56960.00      104831.90      294528.10
 static >= 0.85                 0.00      419520.00      419520.00     -150810.00
 verify-all (human)        125000.00        7360.00      132360.00      277465.00
 ------------------------------------------------------------------------------
@@ -242,31 +308,31 @@ chow audit rate: 91.15%
 ```
 
 <!-- bench-provenance:start -->
-> **Library time:** median **5.69 ms** (IQR 4.81 to 47.93 ms, the wide upper quartile is this shared bench VM under load) over 5 runs · wall time 183.60 ms · Linux x86_64 VM · rustc 1.91.1 · Python 3.12.3 · outcome lines verified identical across all runs · [raw results](./benchmarks/results/latest.json)
+> **Library time:** median **1.70 ms** (IQR 1.64–7.13 ms) over 5 runs · wall time 83.31 ms · Apple M3 Max · rustc 1.99.1 (58cf8f9c3 2026-10-13) (Homebrew) · Python 3.12.7 · outcome lines verified identical across all runs · [raw results](./benchmarks/results/latest.json)
 <!-- bench-provenance:end -->
 
 ---
 
 ## The Agent Economics Suite
 
-`chow` is part of an eleven-library pure-Rust + Python microeconomic stack for reliable multi-agent systems:
+Each library implements one mechanism for one decision an autonomous agent system makes repeatedly.
 
-| Library | Mechanism | Production Problem Solved |
-| :--- | :--- | :--- |
-| **`chow`** *(this repo)* | Costly State Verification & Bellman Cascades | Routes noisy inspection tiers & Stackelberg spot audits (`-75.0%` cost vs. static cutoff). |
-| [**`ville`**](https://github.com/david-engelmann/ville) | Anytime-Valid Betting E-Processes & A/B | Sequential evals, drift detectors & `e-BH` FDR (`-63.6%` samples, valid $\alpha \le 5\%$). |
-| [**`brierbook`**](https://github.com/david-engelmann/brierbook) | Cholesky Correlation LMSR & Truth Serum | Discounts correlated LLM judge clones + small-$N$ RBTS (`82.2%` vs. `63.0%` majority vote). |
-| [**`kantor`**](https://github.com/david-engelmann/kantor) | Picard Min-Cut & Shadow-Price Context Compiler | Exact DAG ancestor closures with KV-cache & spam pricing (`100.3%` util @ `19.0%` cost). |
-| [**`deror`**](https://github.com/david-engelmann/deror) | Karma Clearinghouse, Bundles & Cycle Netting | Non-monetary Gale-Shapley / Walrasian locks & deadlock swaps (`1.0 ep` p99, `0` lockouts). |
-| [**`pigou`**](https://github.com/david-engelmann/pigou) | EIP-1559 Congestion Tolls & Naor Admission | Multi-resource token base-fees & queue tolls (`0` HTTP 429 storms, live `kantor` $\lambda_t$). |
-| [**`weitzman`**](https://github.com/david-engelmann/weitzman) | Pandora's Box Optimal Sequential Search | Exact reservation-price Best-of-$N$ & DAG probing (`>55%` compute saved vs. fixed Best-of-$N$). |
-| [**`myerson`**](https://github.com/david-engelmann/myerson) | Counterfactual DAG Shapley & Agent Pruning | Order-ideal Harsanyi attribution, synergy matrices & deadweight subagent pruning. |
-| [**`vickrey`**](https://github.com/david-engelmann/vickrey) | Second-Score Auctions, VCG & Escrows | Multi-attribute subagent procurement & Holmström–Laffont anti-shirking bonds. |
-| [**`kamenica`**](https://github.com/david-engelmann/kamenica) | Rational Inattention & Persuasion Auditing | Blahut–Arimoto telemetry compression & selective-disclosure sycophancy detection. |
-| [**`walras`**](https://github.com/david-engelmann/walras) | Fisher DRF & Arrow–Debreu General Equilibrium | Multi-resource Eisenberg–Gale / Leontief DRF shadow prices & 11-crate full-stack clearing. |
+| Library | Mechanism |
+| :--- | :--- |
+| **`chow`** *(this repo)* | Costly state verification, Bellman cascades, and spot-audit scheduling |
+| [`wald`](https://github.com/david-engelmann/wald) | Anytime-valid betting e-processes, confidence sequences, and drift detectors |
+| [`brierbook`](https://github.com/david-engelmann/brierbook) | Correlation-discounted judge markets, calibration reports, and Bayesian Truth Serum |
+| [`kantor`](https://github.com/david-engelmann/kantor) | Shadow-priced, dependency-closed context compilation and submodular overlap discounting |
+| [`deror`](https://github.com/david-engelmann/deror) | Non-monetary karma clearinghouse, matching, advance locks, and deadlock netting |
+| [`pigou`](https://github.com/david-engelmann/pigou) | Multi-resource congestion tolls, per-tenant budget caps, and queue admission pricing |
+| [`weitzman`](https://github.com/david-engelmann/weitzman) | Pandora's Box reservation prices, conjugate prior updates, and sequential search |
+| [`harsanyi`](https://github.com/david-engelmann/harsanyi) | Counterfactual DAG Shapley credit attribution, Owen sampling, and step pruning |
+| [`vickrey`](https://github.com/david-engelmann/vickrey) | Second-score procurement auctions, optimal reserve scores, VCG, and escrows |
+| [`kamenica`](https://github.com/david-engelmann/kamenica) | Rational-inattention channel frontier compression and persuasion auditing |
+| [`walras`](https://github.com/david-engelmann/walras) | Fisher, CES, and Arrow-Debreu general equilibrium clearing with KKT certificates |
+| [`scalepan`](https://github.com/david-engelmann/scalepan) | Pre-registered benchmarks comparing each mechanism against strong baselines |
 
 ---
-
 ## License
 
 MIT License — Copyright (c) 2026 David Engelmann. See [LICENSE](./LICENSE).

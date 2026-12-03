@@ -17,6 +17,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -24,6 +25,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Check WebAssembly target compatibility
+        run: cargo check -p chow --target wasm32-unknown-unknown
       - name: Build Rustdoc without warnings
         run: cargo doc --no-deps -p chow
       - name: Run Rust unit & doc tests
