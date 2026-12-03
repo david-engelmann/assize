@@ -5,6 +5,8 @@ This folder documents the `chow` crate and its Python bindings. Every page names
 | Page | What it covers |
 | :--- | :--- |
 | [api.md](./api.md) | Each public type and function, its inputs, its result fields and the errors it returns |
+| [how-it-works.md](./how-it-works.md) | One action at p = 0.80 worked through the formulas, checked against `decide` |
+| [../examples/README.md](../examples/README.md) | Every runnable example and what it shows |
 | [../README.md](../README.md) | What the crate does, a run from a clone with its real output, and the scope table |
 | [../crates/chow/examples/quickstart.rs](../crates/chow/examples/quickstart.rs) | The Rust example shown in the README |
 | [../examples/quickstart.py](../examples/quickstart.py) | The same flow through the Python bindings |

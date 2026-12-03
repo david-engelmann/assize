@@ -78,6 +78,8 @@ The example is [`crates/chow/examples/quickstart.rs`](./crates/chow/examples/qui
 
 - [docs/README.md](./docs/README.md) is the docs index.
 - [docs/api.md](./docs/api.md) covers each public function, its inputs and its result fields.
+- [docs/how-it-works.md](./docs/how-it-works.md) works one action through the formulas with numbers you can rerun.
+- [examples/README.md](./examples/README.md) lists every runnable example.
 - [CHANGELOG.md](./CHANGELOG.md) lists changes by release.
 - [CONTRIBUTING.md](./CONTRIBUTING.md) lists the local checks.
 - [SECURITY.md](./SECURITY.md) covers reporting a vulnerability.
