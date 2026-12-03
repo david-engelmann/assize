@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1376 768" width="1376" height="768" role="img" aria-label="chow, costly state verification and audit scheduler">
+  <rect width="1376" height="768" fill="#0B0F17"/>
+  <g stroke="#1E293B" stroke-width="1" opacity="0.6"><line x1="0" y1="0" x2="0" y2="768"/><line x1="172" y1="0" x2="172" y2="768"/><line x1="344" y1="0" x2="344" y2="768"/><line x1="516" y1="0" x2="516" y2="768"/><line x1="688" y1="0" x2="688" y2="768"/><line x1="860" y1="0" x2="860" y2="768"/><line x1="1032" y1="0" x2="1032" y2="768"/><line x1="1204" y1="0" x2="1204" y2="768"/><line x1="1376" y1="0" x2="1376" y2="768"/><line x1="0" y1="0" x2="1376" y2="0"/><line x1="0" y1="128" x2="1376" y2="128"/><line x1="0" y1="256" x2="1376" y2="256"/><line x1="0" y1="384" x2="1376" y2="384"/><line x1="0" y1="512" x2="1376" y2="512"/><line x1="0" y1="640" x2="1376" y2="640"/><line x1="0" y1="768" x2="1376" y2="768"/></g>
+  <text x="96" y="400" fill="#F8FAFC" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="150" font-weight="700">chow</text>
+  <g fill="#94A3B8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="34" letter-spacing="3">
+    <text x="100" y="470">COSTLY STATE VERIFICATION</text>
+    <text x="100" y="516">&amp; AUDIT SCHEDULER</text>
+  </g>
+  <g transform="translate(760,150)">
+    <g stroke="#334155" stroke-width="2"><line x1="0" y1="500" x2="520" y2="500"/><line x1="0" y1="0" x2="0" y2="500"/></g>
+    <g stroke="#334155" stroke-width="1.5" stroke-dasharray="6,8"><line x1="173" y1="0" x2="173" y2="500"/><line x1="347" y1="0" x2="347" y2="500"/></g>
+    <rect x="40" y="380" width="90" height="120" rx="10" fill="#10B981" fill-opacity="0.22" stroke="#10B981" stroke-width="3"/>
+    <rect x="215" y="270" width="90" height="230" rx="10" fill="#10B981" fill-opacity="0.38" stroke="#10B981" stroke-width="3"/>
+    <rect x="390" y="150" width="90" height="350" rx="10" fill="#10B981" fill-opacity="0.58" stroke="#10B981" stroke-width="3"/>
+    <polyline points="0,460 173,430 347,280 520,20" fill="none" stroke="#F59E0B" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="173" cy="430" r="11" fill="#0B0F17" stroke="#F59E0B" stroke-width="5"/>
+    <circle cx="347" cy="280" r="11" fill="#0B0F17" stroke="#F59E0B" stroke-width="5"/>
+  </g>
+</svg>
