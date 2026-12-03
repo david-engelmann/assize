@@ -56,6 +56,8 @@ The example is [`crates/chow/examples/quickstart.rs`](./crates/chow/examples/qui
 | Bayes update of `p` after a tier passes or fails an action | `LadderPolicy::update_posterior` |
 | Audit rate that makes a deliberate exploit unprofitable for a given gain and penalty | `LadderPolicy::stackelberg_audit_rate` |
 | Expected share of traffic per tier, and cost surcharges that keep capped tiers under a throughput limit | `LadderPolicy::expected_tier_rates`, `LadderPolicy::with_capacity_shadow_prices` |
+| The same surcharges kept between batches, so a slowly changing stream is re-solved with fewer evaluations | `CapacitySolver::new`, `CapacitySolver::solve` |
+| Learning each tier's error rates from audited outcomes, read as upper credible bounds | `TierCalibrator::new`, `TierCalibrator::record_outcome`, `TierCalibrator::apply_to` |
 | Replay of labelled actions against a static cutoff and a verify-everything baseline | `LadderPolicy::evaluate_frontier`, `LadderPolicy::evaluate_frontier_with_cutoff` |
 | Byte snapshots of a policy | `LadderPolicy::to_bytes`, `LadderPolicy::from_bytes` |
 | Python bindings for the same API | `crates/chow-py` |
@@ -63,7 +65,7 @@ The example is [`crates/chow/examples/quickstart.rs`](./crates/chow/examples/qui
 | Out of scope | Notes |
 | :--- | :--- |
 | Running verifiers, calling models or estimating `p` | Probabilities, payoffs, costs and error rates are inputs you supply |
-| Learning tier error rates from data | Each tier's `fn_rate` and `fp_rate` are fixed when you build it |
+| Collecting audit outcomes | `TierCalibrator` learns from the outcomes you record, and choosing which items to audit stays with the caller |
 | Outcomes with more than two states | An action is either valid or invalid |
 | Queues, reviewer scheduling over time and networking | The crate is a pure library with `serde` and `thiserror` as its only dependencies |
 
@@ -200,8 +202,12 @@ fn main() -> Result<(), chow::ChowError> {
 The nominal `fn_rate` and `fp_rate` on a tier are claims. `TierCalibrator` replaces them with measurements: every audited outcome updates a per-tier Beta posterior (false negatives learned from bad items, false positives from good ones), and the rate used for ladder construction is the conservative upper credible bound, the posterior quantile at the calibrator's credibility level. A tier with little audit history is trusted at its pessimistic bound, never at an optimistic point estimate.
 
 ```python
-from chow import TierCalibrator
+from chow import LadderPolicy, TierCalibrator, VerificationTier
 
+policy = LadderPolicy(
+    [VerificationTier("judge_panel", cost=1.5, fn_rate=0.05, fp_rate=0.05)],
+    upside=70.0, loss=260.0, asr_prior=0.05,
+)
 cal = TierCalibrator(0.95)  # 95% upper credible bounds, Beta(1, 1) prior
 audit_log = [(True, False), (False, True), (True, True)]  # (tier_passed, truth_bad) samples
 for passed, truth_bad in audit_log:  # sampled items with known ground truth

@@ -86,6 +86,27 @@ Returns a map from tier id to the share of `posteriors` routed to that tier. A p
 
 For each tier named in `max_tier_rates` (each cap finite and in `(0, 1]`), finds the smallest surcharge `mu_k >= 0` added to the tier's cost so that its expected rate over `posteriors` is at most the cap. Surcharges are found by bisection, one capped tier at a time, repeated until they settle. Returns the policy rebuilt with the surcharged costs and a map from tier id to surcharge. A cap that cannot be met returns `InfeasibleCapacity`. The Python binding releases the GIL while it runs.
 
+### `CapacitySolver::new(base, max_tier_rates)`
+
+A stateful form of `with_capacity_shadow_prices`. The caps are validated the same way. `solve(posteriors)` returns the same pair, the rebuilt policy and the surcharge map. The first solve, and the first after `reset()`, runs the one-shot algorithm. Later solves keep the surcharges and each capped tier's last bisection bracket, check with two probes whether the bracket still holds, and re-bisect only where it does not. `evaluations()` (a property in Python) counts candidate evaluations over the solver's lifetime, and `surcharges()` returns the current surcharges. A failed solve restores the solver's earlier state, and an empty batch returns the policy at the current surcharges without solving.
+
+## Calibration
+
+### `TierCalibrator::new(credibility)` and `TierCalibrator::with_prior(credibility, alpha, beta)`
+
+Learns each tier's error rates from audited outcomes. `credibility` must be finite and in `(0, 1)`, and the prior is `Beta(1, 1)` unless `alpha` and `beta` (finite, `> 0`) are given. In Python both forms are `TierCalibrator(credibility, prior_alpha=1.0, prior_beta=1.0)`.
+
+| Method | What it does |
+| :--- | :--- |
+| `register(tier_id)` | Adds a tier with no outcomes, so its prior-only bounds can be read |
+| `record_outcome(tier_id, tier_passed, truth_bad)` | Records one audited item. A bad item updates the false-negative count (bad items the tier passed), a good item the false-positive count (good items the tier failed). An unknown tier is added on first use. |
+| `observations(tier_id)` | `(fn_trials, fn_events, fp_trials, fp_events)`, or none for an unknown tier |
+| `fn_rate_upper(tier_id)`, `fp_rate_upper(tier_id)` | Each rate's posterior quantile at `credibility`, or none for an unknown tier. These are separate bounds per rate, not a joint region. |
+| `fn_rate_mean(tier_id)`, `fp_rate_mean(tier_id)` | Posterior means |
+| `calibrated_rates()` | Map from tier id to `(fn_rate_upper, fp_rate_upper)` |
+| `apply_to(policy)` | Returns the policy rebuilt with each known tier's rates replaced by its upper bounds, clamped into `(0, 1)`. Tiers the calibrator does not know keep their rates. |
+| `to_bytes()`, `from_bytes(bytes)` | Binary snapshot. Corrupt input returns `InvalidSnapshot`. |
+
 ## Evaluation
 
 ### `LadderPolicy::evaluate_frontier(posteriors, outcomes, seeds)` and `evaluate_frontier_with_cutoff(..., static_cutoff)`
